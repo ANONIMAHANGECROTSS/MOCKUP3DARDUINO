@@ -1,0 +1,6 @@
+{
+  "name": "CaseForge Studio",
+  "description": "Auto-generated hardware casing and live Wokwi-compatible Arduino simulator that encloses wiring and boards inside realistic Flipper-style and handheld enclosures.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

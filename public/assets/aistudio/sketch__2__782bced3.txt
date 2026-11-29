@@ -1,0 +1,929 @@
+/* =====================================================================
+   JAROTFIRMWARE v1.0  -  JAROT GAME CONSOLE  (Circzy / Arduino Uno)
+   ---------------------------------------------------------------------
+   Board  : Arduino Uno
+   Layar  : OLED SSD1306 128x64, I2C alamat 0x3C  (SDA=A4, SCK/SCL=A5)
+   Tombol : ON=D2  LEFT=D3  RIGHT=D4  OK=D5  BACK=D6  (kaki satunya ke GND)
+   Buzzer : D8  (melodi nada C mayor pentatonik)
+
+   ALUR:
+     1. Layar tunggu  -> tekan tombol ON
+     2. Boot          -> animasi loading bar + langkah boot (+bunyi)
+     3. Logo firmware -> ditampilkan 5 detik (bitmap asli lcd_bitmap,
+                         dikonversi RGB565 -> 1-bit untuk OLED mono)
+     4. Menu utama    -> 6 game, LEFT/RIGHT untuk geser/pilih, OK = main
+     5. Dalam game    -> BACK = keluar ke menu, ON (di menu) = reboot
+
+   GAME: SNAKE, FLAPPY, BREAKOUT, DODGE, RUNNER, REFLEKS
+   ===================================================================== */
+
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+
+#define PIN_ON    2
+#define PIN_LEFT  3
+#define PIN_RIGHT 4
+#define PIN_OK    5
+#define PIN_BACK  6
+#define PIN_BUZZ  8
+
+#define SCR_W     128
+#define SCR_H     64
+#define OLED_ADDR 0x3C
+#define N_GAME    6
+
+Adafruit_SSD1306 display(SCR_W, SCR_H, &Wire, -1);
+
+/* ---------- logo JAROTFIRMWARE (hasil konversi lcd_bitmap) ---------- */
+const uint8_t LOGO_BMP[1024] PROGMEM = {
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x10, 0x0F, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x30, 0x3C, 0x00, 0x04,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x60, 0xF0, 0x00, 0x1C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0xC3, 0xE0, 0x00, 0x78, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0xC7, 0x80, 0x01, 0xE0,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03,
+  0x8F, 0x40, 0x1F, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x07, 0x1E, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1E, 0x3D, 0xFF, 0xF8, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3D,
+  0xFF, 0xFF, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x7F, 0x7B, 0xE0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFE, 0xFA, 0x08, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F, 0xFF,
+  0xF1, 0xFF, 0xE0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x3F, 0xFF, 0xF0, 0x3F, 0xFC, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x7F, 0xFF, 0xC3, 0x7F, 0xFF, 0x80,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFE,
+  0x7D, 0xFF, 0xDF, 0xE0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x01, 0xFE, 0xFF, 0xFF, 0xFF, 0xE1, 0xF0, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0xFF, 0xFF, 0xE1, 0xFF, 0xF8, 0x3C,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0xDF, 0xFF,
+  0x07, 0xFF, 0xFC, 0x0E, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x01, 0x0F, 0xFF, 0xFF, 0xF1, 0xFF, 0xFE, 0x01, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x03, 0x7F, 0xFF, 0xFF, 0xF8, 0x7F, 0x7F, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0xFF, 0xE0, 0xFE,
+  0x00, 0x1F, 0xBF, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x07, 0xFF, 0x00, 0xF8, 0x06, 0x0F, 0x9F, 0xC0, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x07, 0xFE, 0x01, 0xF0, 0x03, 0x87, 0xDF, 0xC0,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0xF3, 0x01, 0xFF,
+  0x83, 0x87, 0xCF, 0xE0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x03, 0xB8, 0x03, 0xFC, 0x01, 0x63, 0xCF, 0xE0, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x01, 0xC8, 0x03, 0xE0, 0x02, 0x73, 0xCF, 0xE0,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x07, 0x80,
+  0x00, 0x63, 0xC6, 0xF0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x3F, 0x00, 0x00, 0xE7, 0xC6, 0xF0, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xBE, 0x00, 0x01, 0xC7, 0x84, 0x70,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFC, 0x00,
+  0x03, 0xCF, 0xAC, 0x70, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x03, 0xF8, 0x00, 0x0F, 0x1F, 0x60, 0x70, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0xF8, 0x00, 0x3E, 0x7F, 0xC0, 0x70,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF8, 0x00,
+  0x60, 0xFF, 0xC0, 0x70, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x60, 0x00, 0x0F, 0xFF, 0x00, 0x70, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x30, 0x01, 0xFF, 0xFF, 0x20, 0x70,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF,
+  0xFF, 0xFC, 0xE0, 0xE0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x0F, 0xFF, 0xFF, 0xFF, 0xC0, 0xE0, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3F, 0xFF, 0xFF, 0xFF, 0xC1, 0xC0,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFE,
+  0xFF, 0xFF, 0x81, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x01, 0xFF, 0xF3, 0xFF, 0xFF, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0xFF, 0xCF, 0xC0, 0x1F, 0x02, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0x7F, 0x1E,
+  0x00, 0x1E, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x0C, 0xFE, 0x38, 0x00, 0x1E, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0xFC, 0x60, 0x00, 0x3C, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x11, 0xF8, 0x40,
+  0x00, 0x78, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x01, 0xF0, 0x00, 0x00, 0xE0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0xF0, 0x00, 0x01, 0xC0, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0xF0, 0x00,
+  0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0xF0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF8, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x7C, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x7C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1E, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0F, 0x80,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x07, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0xF0, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFC,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0x80, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x70, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00,
+};
+
+/* ---------- tombol (aktif LOW, INPUT_PULLUP, sesuai Circzy) ---------- */
+enum { B_ON, B_LEFT, B_RIGHT, B_OK, B_BACK, N_BTN };
+const uint8_t BTN_PIN[N_BTN] = { PIN_ON, PIN_LEFT, PIN_RIGHT, PIN_OK, PIN_BACK };
+bool     bLvl[N_BTN];
+bool     bEdge[N_BTN];
+uint32_t bTm[N_BTN];
+
+void btnInit() {
+  for (uint8_t i = 0; i < N_BTN; i++) {
+    pinMode(BTN_PIN[i], INPUT_PULLUP);
+    bLvl[i] = false; bEdge[i] = false; bTm[i] = 0;
+  }
+}
+
+void btnPoll() {
+  uint32_t now = millis();
+  for (uint8_t i = 0; i < N_BTN; i++) {
+    bool raw = (digitalRead(BTN_PIN[i]) == LOW);
+    if (raw != bLvl[i] && (now - bTm[i]) >= 20) {   // debounce 20 ms
+      bTm[i]  = now;
+      bLvl[i] = raw;
+      if (raw) bEdge[i] = true;
+    }
+  }
+}
+/* edge langsung "dikonsumsi" (dihapus) saat dibaca, supaya tekanan tombol
+   tidak nyangkut ke layar berikutnya (bug lama: tekan ON di layar awal
+   masih terbaca saat menu -> dianggap reboot -> booting terus-menerus) */
+bool pressed(uint8_t i) {
+  if (bEdge[i]) { bEdge[i] = false; return true; }
+  return false;
+}
+bool held(uint8_t i) { return bLvl[i]; }    // sedang ditahan
+
+/* akhiri frame: buang edge yang tidak terpakai + jaga ritme frame */
+void frameEnd(uint32_t t0, uint16_t ms) {
+  for (uint8_t i = 0; i < N_BTN; i++) bEdge[i] = false;
+  uint32_t spent = millis() - t0;
+  if (spent < ms) delay(ms - spent);
+}
+
+/* sinkronkan status tombol TANPA membuat edge: dipakai saat pindah layar,
+   supaya tombol yang ditahan dari layar sebelumnya tidak dianggap
+   tekanan baru */
+void btnSync() {
+  uint32_t now = millis();
+  for (uint8_t i = 0; i < N_BTN; i++) {
+    bLvl[i]  = (digitalRead(BTN_PIN[i]) == LOW);
+    bEdge[i] = false;
+    bTm[i]   = now;
+  }
+}
+
+/* ---------- teks ---------- */
+void textCenter(int16_t y, const char *s, uint8_t size) {
+  display.setTextSize(size);
+  display.setCursor((SCR_W - (int16_t)strlen_P(s) * 6 * (int16_t)size) / 2, y);
+  display.print(s);
+}
+
+void numCenter(int16_t y, uint8_t size, uint32_t v, const char *suffix) {
+  uint8_t d = 1;
+  uint32_t t = v;
+  while (t >= 10) { t /= 10; d++; }
+  int16_t w = (int16_t)(d + strlen_P(suffix)) * 6 * (int16_t)size;
+  display.setTextSize(size);
+  display.setCursor((SCR_W - w) / 2, y);
+  display.print(v);
+  display.print(suffix);
+}
+
+/* ---------- util ---------- */
+bool hitRect(int16_t ax, int16_t ay, int16_t aw, int16_t ah,
+             int16_t bx, int16_t by, int16_t bw, int16_t bh) {
+  return (ax < bx + bw) && (ax + aw > bx) && (ay < by + bh) && (ay + ah > by);
+}
+
+/* ---------- melodi buzzer (nada C mayor pentatonik, biar enak) ---------- */
+#define N_G4  392
+#define N_A4  440
+#define N_C5  523
+#define N_D5  587
+#define N_E5  659
+#define N_G5  784
+#define N_A5  880
+#define N_C6  1047
+#define N_E6  1319
+#define N_G6  1568
+
+/* satu nada: bunyi 'd' ms + jeda 'gap' ms */
+void note(unsigned int f, uint16_t d, uint16_t gap) {
+  tone(PIN_BUZZ, f, d);
+  delay(d + gap);
+}
+
+const uint16_t STEP_NOTE[4]  = { N_C5, N_E5, N_G5, N_C6 };  /* per langkah boot  */
+const uint16_t BRICK_NOTE[4] = { N_G6, N_E6, N_C6, N_A5 };  /* per baris bata    */
+
+/* LAGU TEMA JAROT - fanfare saat logo muncul */
+void tuneLogo() {
+  note(N_C5, 70, 15);
+  note(N_E5, 70, 15);
+  note(N_G5, 70, 15);
+  note(N_A5, 90, 55);
+  note(N_G5, 70, 15);
+  note(N_A5, 70, 15);
+  note(N_C6, 180, 40);
+  noTone(PIN_BUZZ);
+}
+
+/* nada masuk menu (logo selesai -> menu utama) */
+void tuneMenuIn() {
+  note(N_G5, 45, 10);
+  note(N_C6, 85, 20);
+  noTone(PIN_BUZZ);
+}
+
+/* nada reboot (menurun) */
+void tuneReboot() {
+  note(N_C6, 60, 10);
+  note(N_G5, 60, 10);
+  note(N_E5, 60, 10);
+  note(N_C5, 130, 20);
+  noTone(PIN_BUZZ);
+}
+
+/* nada game over (menurun, sedih tapi enak) */
+void tuneOver() {
+  note(N_E5, 110, 20);
+  note(N_D5, 110, 20);
+  note(N_C5, 130, 20);
+  note(N_A4, 200, 30);
+  noTone(PIN_BUZZ);
+}
+
+/* nada menang (meningkat, senang) */
+void tuneWin() {
+  note(N_G5, 70, 15);
+  note(N_C6, 70, 15);
+  note(N_E6, 170, 30);
+  noTone(PIN_BUZZ);
+}
+
+/* ---------- teks menu per game (hemat RAM, string di flash) ---------- */
+void drawMenuName(uint8_t idx, int16_t y) {
+  switch (idx) {
+    case 0:  textCenter(y, PSTR("SNAKE"), 2);    break;
+    case 1:  textCenter(y, PSTR("FLAPPY"), 2);   break;
+    case 2:  textCenter(y, PSTR("BREAKOUT"), 2); break;
+    case 3:  textCenter(y, PSTR("DODGE"), 2);    break;
+    case 4:  textCenter(y, PSTR("RUNNER"), 2);   break;
+    default: textCenter(y, PSTR("REFLEKS"), 2);  break;
+  }
+}
+void drawMenuSub(uint8_t idx, int16_t y) {
+  switch (idx) {
+    case 0:  textCenter(y, PSTR("MAKAN & TUMBUH"), 1);     break;
+    case 1:  textCenter(y, PSTR("TERBANG & HINDARI"), 1);  break;
+    case 2:  textCenter(y, PSTR("HANCURKAN BATA"), 1);     break;
+    case 3:  textCenter(y, PSTR("HINDARI BATU"), 1);       break;
+    case 4:  textCenter(y, PSTR("LOMPAT RINTANGAN"), 1);   break;
+    default: textCenter(y, PSTR("UJI KECEPATAN"), 1);      break;
+  }
+}
+
+/* ================= 1. LAYAR AWAL: tunggu tombol ON ================= */
+void screenIdle() {
+  uint32_t tb = 0;
+  bool blink = true;
+  while (true) {
+    uint32_t tf = millis();
+    btnPoll();
+    if (pressed(B_ON)) {
+      /* waktu tekan manusia dipakai sebagai seed random */
+      randomSeed((uint32_t)millis() * 2654435761UL + (uint32_t)analogRead(A0));
+      tone(PIN_BUZZ, N_C6, 30);
+      return;
+    }
+    if (millis() - tb >= 450) { tb = millis(); blink = !blink; }
+    display.clearDisplay();
+    display.setTextColor(SSD1306_WHITE);
+    textCenter(2,  PSTR("JAROT"), 2);
+    textCenter(20, PSTR("FIRMWARE"), 2);
+    display.drawFastHLine(14, 40, 100, SSD1306_WHITE);
+    if (blink) textCenter(47, PSTR("TEKAN TOMBOL ON"), 1);
+    display.display();
+    frameEnd(tf, 50);
+  }
+}
+
+/* ================= 2. BOOT: animasi loading bar ================= */
+void bootStepText(uint8_t st) {
+  switch (st) {
+    case 0:  textCenter(52, PSTR("INIT CORE"), 1);  break;
+    case 1:  textCenter(52, PSTR("CEK MEMORI"), 1); break;
+    case 2:  textCenter(52, PSTR("MUAT GAME"), 1);  break;
+    default: textCenter(52, PSTR("BOOT OK"), 1);    break;
+  }
+}
+
+void screenBoot() {
+  btnSync();                   /* mulai bersih: tekanan ON tadi tidak terbawa */
+  const uint16_t BOOT_MS = 3200;
+  uint32_t t0 = millis();
+  uint8_t lastStep = 255;
+  while (true) {
+    uint16_t pct = (uint16_t)(((millis() - t0) * 100UL) / BOOT_MS);
+    if (pct >= 100) break;
+    uint8_t step = pct / 25;
+    if (step != lastStep) { lastStep = step; tone(PIN_BUZZ, STEP_NOTE[step], 25); }
+    display.clearDisplay();
+    display.setTextColor(SSD1306_WHITE);
+    textCenter(2,  PSTR("JAROTFIRMWARE"), 1);
+    textCenter(12, PSTR("SEDANG BOOTING"), 1);
+    display.drawRect(14, 26, 100, 12, SSD1306_WHITE);
+    display.fillRect(16, 28, (uint16_t)(96UL * pct / 100), 8, SSD1306_WHITE);
+    uint8_t d = (pct >= 100) ? 3 : (pct >= 10) ? 2 : 1;
+    display.setTextSize(1);
+    display.setCursor(64 - (d * 6 + 6) / 2, 42);
+    display.print(pct);
+    display.print('%');
+    bootStepText(step);
+    display.display();
+    delay(40);
+  }
+  /* frame final 100% */
+  display.clearDisplay();
+  display.setTextColor(SSD1306_WHITE);
+  textCenter(2,  PSTR("JAROTFIRMWARE"), 1);
+  textCenter(12, PSTR("SEDANG BOOTING"), 1);
+  display.drawRect(14, 26, 100, 12, SSD1306_WHITE);
+  display.fillRect(16, 28, 96, 8, SSD1306_WHITE);
+  display.setTextSize(1);
+  display.setCursor(64 - (3 * 6 + 6) / 2, 42);
+  display.print(F("100%"));
+  bootStepText(3);
+  display.display();
+  delay(350);
+  note(N_C6, 80, 40);          /* boot selesai: nada "siap" */
+}
+
+/* ================= 3. LOGO (5 detik) ================= */
+void screenLogo() {
+  display.clearDisplay();
+  display.drawBitmap(0, 0, LOGO_BMP, SCR_W, SCR_H, SSD1306_WHITE);
+  display.display();
+  uint32_t t0 = millis();
+  tuneLogo();                  /* lagu tema JAROT (fanfare) */
+  uint32_t spent = millis() - t0;
+  if (spent < 5000) delay(5000 - spent);   /* logo tampil tepat 5 detik */
+  tuneMenuIn();                /* langsung ke menu utama */
+}
+
+/* ================= 4. MENU UTAMA ================= */
+uint8_t menuRun() {           /* return: index game, 255 = reboot */
+  uint8_t idx = 0;
+  btnSync();                   /* mulai bersih: tombol dari layar logo tidak terbawa */
+  while (true) {
+    uint32_t tf = millis();
+    btnPoll();
+    if (pressed(B_LEFT))  { idx = (idx + N_GAME - 1) % N_GAME; tone(PIN_BUZZ, N_A4, 18); }
+    if (pressed(B_RIGHT)) { idx = (idx + 1) % N_GAME;          tone(PIN_BUZZ, N_C5, 18); }
+    if (pressed(B_OK))    { note(N_G5, 40, 5); note(N_C6, 60, 10); return idx; }
+    if (pressed(B_ON))    { tuneReboot(); return 255; }
+
+    bool arrow = ((millis() >> 8) & 1) != 0;   /* panah kedip */
+    display.clearDisplay();
+    display.setTextColor(SSD1306_WHITE);
+    textCenter(0, PSTR("JAROTFIRMWARE"), 1);
+    display.drawFastHLine(0, 9, SCR_W, SSD1306_WHITE);
+    display.setTextSize(2);
+    if (arrow) {
+      display.setCursor(2, 22);
+      display.print('<');
+      display.setCursor(116, 22);
+      display.print('>');
+    }
+    drawMenuName(idx, 20);
+    drawMenuSub(idx, 40);
+    for (uint8_t i = 0; i < N_GAME; i++) {     /* titik posisi */
+      int16_t x = 34 + i * 12;
+      if (i == idx) display.fillCircle(x, 53, 2, SSD1306_WHITE);
+      else          display.drawCircle(x, 53, 1, SSD1306_WHITE);
+    }
+    textCenter(57, PSTR("OK=MAIN  ON=REBOOT"), 1);
+    display.display();
+    frameEnd(tf, 50);
+  }
+}
+
+/* ================= layar game over / menang ================= */
+void screenOver(const char *title, uint32_t score, const char *unit, bool win) {
+  if (win) tuneWin(); else tuneOver();
+  while (true) {
+    uint32_t tf = millis();
+    btnPoll();
+    if (pressed(B_BACK) || pressed(B_OK)) { tone(PIN_BUZZ, N_C5, 20); return; }
+    display.clearDisplay();
+    display.setTextColor(SSD1306_WHITE);
+    textCenter(2, title, 2);
+    display.drawFastHLine(16, 21, 96, SSD1306_WHITE);
+    textCenter(26, PSTR("SKOR"), 1);
+    numCenter(36, 2, score, unit);
+    textCenter(57, PSTR("OK / BACK = MENU"), 1);
+    display.display();
+    frameEnd(tf, 60);
+  }
+}
+
+/* ================= GAME 1: SNAKE ================= */
+uint8_t snakeFood(const uint8_t *snk, uint8_t len) {
+  while (true) {
+    uint8_t c = random(112);
+    bool used = false;
+    for (uint8_t i = 0; i < len; i++)
+      if (snk[i] == c) { used = true; break; }
+    if (!used) return c;
+  }
+}
+
+void gameSnake() {
+  uint8_t snk[100];            /* sel = (baris<<4) | kolom, field 16x7 */
+  uint8_t len = 3;
+  uint8_t dir = 1;             /* 0=atas 1=kanan 2=bawah 3=kiri */
+  snk[0] = 3 * 16 + 8; snk[1] = 3 * 16 + 7; snk[2] = 3 * 16 + 6;
+  uint8_t food = snakeFood(snk, len);
+  uint32_t tStep = millis();
+
+  while (true) {
+    uint32_t tf = millis();
+    btnPoll();
+    if (pressed(B_BACK)) return;
+    if (pressed(B_LEFT))  dir = (dir + 3) & 3;   /* belok kiri (relatif) */
+    if (pressed(B_RIGHT)) dir = (dir + 1) & 3;   /* belok kanan (relatif) */
+
+    uint16_t stepMs = 200 - (len - 3) * 4;
+    if (stepMs < 80) stepMs = 80;
+    if (millis() - tStep >= stepMs) {
+      tStep = millis();
+      uint8_t hx = snk[0] & 15, hy = snk[0] >> 4;
+      if (dir == 0) hy--;
+      else if (dir == 1) hx++;
+      else if (dir == 2) hy++;
+      else hx--;
+      if (hx > 15 || hy > 6) { screenOver(PSTR("GAME OVER"), len - 3, PSTR(""), false); return; }
+      uint8_t nc = (hy << 4) | hx;
+      for (uint8_t i = 0; i < len - 1; i++)
+        if (snk[i] == nc) { screenOver(PSTR("GAME OVER"), len - 3, PSTR(""), false); return; }
+
+      bool ate = (nc == food);
+      if (ate && len < 100) len++;
+      for (uint8_t i = len - 1; i > 0; i--) snk[i] = snk[i - 1];
+      snk[0] = nc;
+      if (ate) {
+        tone(PIN_BUZZ, N_E6, 25);
+        food = snakeFood(snk, len);
+        if (len >= 100) { screenOver(PSTR("MENANG!"), len - 3, PSTR(""), true); return; }
+      }
+    }
+
+    display.clearDisplay();
+    display.setTextColor(SSD1306_WHITE);
+    display.setTextSize(1);
+    display.setCursor(0, 0);
+    display.print(F("SNAKE  SKOR:"));
+    display.print(len - 3);
+    uint8_t fx = (food & 15) * 8, fy = 8 + (food >> 4) * 8;
+    if ((millis() >> 5) & 1) display.fillRect(fx + 2, fy + 2, 4, 4, SSD1306_WHITE);
+    else                     display.fillRect(fx + 1, fy + 1, 6, 6, SSD1306_WHITE);
+    for (uint8_t i = 1; i < len; i++)
+      display.fillRect((snk[i] & 15) * 8 + 1, 8 + (snk[i] >> 4) * 8 + 1, 6, 6, SSD1306_WHITE);
+    display.fillRect((snk[0] & 15) * 8, 8 + (snk[0] >> 4) * 8, 8, 8, SSD1306_WHITE);
+    display.display();
+    frameEnd(tf, 40);
+  }
+}
+
+/* ================= GAME 2: FLAPPY ================= */
+void gameFlappy() {
+  int8_t y = 30, vy = 0;
+  int16_t px[3];
+  uint8_t gt[3];              /* y-awal celah */
+  bool passed[3];
+  uint16_t score = 0;
+  for (uint8_t i = 0; i < 3; i++) {
+    px[i] = 70 + i * 46;
+    gt[i] = 12 + random(0, 26);
+    passed[i] = false;
+  }
+  while (true) {
+    uint32_t tf = millis();
+    btnPoll();
+    if (pressed(B_BACK)) return;
+    if (pressed(B_OK)) { vy = -4; tone(PIN_BUZZ, N_A5, 15); }
+    vy += 1;
+    if (vy > 5) vy = 5;
+    y += vy;
+    if (y < 4) { y = 4; vy = 0; }
+    uint8_t sp = 2;
+    if (score >= 8)  sp = 3;
+    if (score >= 20) sp = 4;
+
+    for (uint8_t i = 0; i < 3; i++) {
+      px[i] -= sp;
+      if (px[i] < -10) { px[i] += 46 * 3; gt[i] = 12 + random(0, 26); passed[i] = false; }
+      if (!passed[i] && px[i] + 8 < 21) { passed[i] = true; score++; tone(PIN_BUZZ, N_E6, 25); }
+      if (hitRect(21, y - 3, 7, 7, px[i], 10, 8, (int16_t)gt[i] - 10) ||
+          hitRect(21, y - 3, 7, 7, px[i], (int16_t)gt[i] + 22, 8, 62 - gt[i] - 22)) {
+        screenOver(PSTR("GAME OVER"), score, PSTR(""), false);
+        return;
+      }
+    }
+    if (y + 4 >= 62) { screenOver(PSTR("GAME OVER"), score, PSTR(""), false); return; }
+
+    display.clearDisplay();
+    display.setTextColor(SSD1306_WHITE);
+    display.setTextSize(1);
+    display.setCursor(0, 0);
+    display.print(F("FLAPPY  SKOR:"));
+    display.print(score);
+    display.drawFastHLine(0, 9, SCR_W, SSD1306_WHITE);
+    display.drawFastHLine(0, 62, SCR_W, SSD1306_WHITE);
+    for (uint8_t i = 0; i < 3; i++) {
+      display.fillRect(px[i], 10, 8, gt[i] - 10, SSD1306_WHITE);
+      display.fillRect(px[i], gt[i] + 22, 8, 62 - gt[i] - 22, SSD1306_WHITE);
+    }
+    display.fillCircle(24, y, 3, SSD1306_WHITE);
+    display.fillRect(21, y - 1, 4, 2, SSD1306_BLACK);   /* sayap */
+    display.drawPixel(25, y - 1, SSD1306_BLACK);       /* mata  */
+    display.display();
+    frameEnd(tf, 40);
+  }
+}
+
+/* ================= GAME 3: BREAKOUT ================= */
+void gameBreakout() {
+  uint8_t bricks[4];
+  uint8_t lives = 3, level = 1, remaining = 32;
+  int8_t padX = 52, bx = 64, by = 54;
+  int8_t vx = 2, vy = -2;
+  bool stuck = true;
+  uint16_t score = 0;
+  for (uint8_t r = 0; r < 4; r++) bricks[r] = 0xFF;
+
+  while (true) {
+    uint32_t tf = millis();
+    btnPoll();
+    if (pressed(B_BACK)) return;
+    if (held(B_LEFT))  padX -= 4;
+    if (held(B_RIGHT)) padX += 4;
+    if (padX < 0)   padX = 0;
+    if (padX > 104) padX = 104;
+
+    if (stuck) {
+      bx = padX + 12; by = 54;
+      if (pressed(B_OK)) {
+        stuck = false;
+        vy = -2;
+        vx = random(0, 2) ? 2 : -2;
+        tone(PIN_BUZZ, N_G5, 25);
+      }
+    } else {
+      bx += vx;
+      by += vy;
+      if (bx <= 1)   { bx = 1;   if (vx < 0) vx = -vx; }
+      if (bx >= 126) { bx = 126; if (vx > 0) vx = -vx; }
+      if (by <= 10)  { by = 10;  if (vy < 0) vy = -vy; }
+      /* pantulan paddle */
+      if (vy > 0 && by + 2 >= 57 && by + 2 <= 61 && bx >= padX - 2 && bx <= padX + 26) {
+        vy = -2;
+        vx = (bx - (padX + 12)) / 4;
+        if (vx < -2) vx = -2;
+        if (vx > 2)  vx = 2;
+        if (vx == 0) vx = random(0, 2) ? 1 : -1;
+        tone(PIN_BUZZ, N_C5, 22);
+      }
+      /* kena bata */
+      if (by + 2 >= 12 && by - 2 <= 38) {
+        int8_t row = (by - 12) / 7;
+        if (row < 0) row = 0;
+        if (row > 3) row = 3;
+        int8_t col = bx / 16;
+        if (col < 0) col = 0;
+        if (col > 7) col = 7;
+        if (bricks[row] & (1 << col)) {
+          bricks[row] &= ~(1 << col);
+          remaining--;
+          score += 10;
+          vy = -vy;
+          tone(PIN_BUZZ, BRICK_NOTE[row], 22);   /* nada naik sesuai baris bata */
+          if (remaining == 0) {
+            level++;
+            if (level > 3) { screenOver(PSTR("MENANG!"), score, PSTR(""), true); return; }
+            for (uint8_t r = 0; r < 4; r++) bricks[r] = 0xFF;
+            remaining = 32;
+            stuck = true;
+            tuneWin();
+          }
+        }
+      }
+      /* bola jatuh */
+      if (by > 63) {
+        lives--;
+        note(N_E5, 90, 10); note(N_C5, 120, 10);   /* bola hilang (turun) */
+        if (lives == 0) { screenOver(PSTR("GAME OVER"), score, PSTR(""), false); return; }
+        stuck = true;
+      }
+    }
+
+    display.clearDisplay();
+    display.setTextColor(SSD1306_WHITE);
+    display.setTextSize(1);
+    display.setCursor(0, 0);
+    display.print(F("S:"));
+    display.print(score);
+    display.print(F(" L:"));
+    display.print(lives);
+    display.print(F(" LV:"));
+    display.print(level);
+    display.drawFastHLine(0, 9, SCR_W, SSD1306_WHITE);
+    for (uint8_t r = 0; r < 4; r++)
+      for (uint8_t c = 0; c < 8; c++)
+        if (bricks[r] & (1 << c))
+          display.fillRect(c * 16 + 1, 12 + r * 7, 14, 6, SSD1306_WHITE);
+    display.fillRect(padX, 57, 24, 3, SSD1306_WHITE);
+    display.fillCircle(bx, by, 2, SSD1306_WHITE);
+    if (stuck) textCenter(44, PSTR("OK = LEPAS BOLA"), 1);
+    display.display();
+    frameEnd(tf, 30);
+  }
+}
+
+/* ================= GAME 4: DODGE ================= */
+void gameDodge() {
+  int8_t px = 62;
+  int16_t rx[6];
+  int8_t ry[6];
+  uint8_t rs[6];
+  uint16_t score = 0;
+  for (uint8_t i = 0; i < 6; i++) {
+    rx[i] = random(0, 121);
+    ry[i] = -(int8_t)random(8, 44);
+    rs[i] = 1 + random(0, 2);
+  }
+  while (true) {
+    uint32_t tf = millis();
+    btnPoll();
+    if (pressed(B_BACK)) return;
+    if (held(B_LEFT))  px -= 3;
+    if (held(B_RIGHT)) px += 3;
+    if (px < 5)   px = 5;
+    if (px > 122) px = 122;
+
+    uint8_t bonus = 0;
+    if (score >= 15) bonus = 1;
+    if (score >= 40) bonus = 2;
+    for (uint8_t i = 0; i < 6; i++) {
+      ry[i] += rs[i] + bonus;
+      if (ry[i] > 58) {
+        score++;
+        tone(PIN_BUZZ, N_G6, 12);
+        rx[i] = random(0, 121);
+        ry[i] = -(int8_t)random(8, 44);
+        rs[i] = 1 + random(0, 2);
+      }
+      if (ry[i] >= 10 && hitRect(px - 4, 56, 9, 7, rx[i], ry[i], 5, 5)) {
+        screenOver(PSTR("GAME OVER"), score, PSTR(""), false);
+        return;
+      }
+    }
+
+    display.clearDisplay();
+    display.setTextColor(SSD1306_WHITE);
+    display.setTextSize(1);
+    display.setCursor(0, 0);
+    display.print(F("DODGE  SKOR:"));
+    display.print(score);
+    display.drawFastHLine(0, 9, SCR_W, SSD1306_WHITE);
+    for (uint8_t i = 0; i < 6; i++) {
+      if (ry[i] >= 10) {          /* batu bentuk plus */
+        display.fillRect(rx[i] + 1, ry[i], 3, 5, SSD1306_WHITE);
+        display.fillRect(rx[i], ry[i] + 1, 5, 3, SSD1306_WHITE);
+      }
+    }
+    display.fillTriangle(px, 54, px - 5, 63, px + 5, 63, SSD1306_WHITE);
+    display.display();
+    frameEnd(tf, 40);
+  }
+}
+
+/* ================= GAME 5: RUNNER ================= */
+void gameRunner() {
+  int8_t py = 42, vy = 0;
+  bool onG = true;
+  int16_t ox[2] = { -40, -40 };
+  uint8_t oh[2] = { 0, 0 };
+  uint16_t score = 0, frames = 0;
+  uint32_t tSpawn = 0;
+  while (true) {
+    uint32_t tf = millis();
+    btnPoll();
+    if (pressed(B_BACK)) return;
+    if (pressed(B_OK) && onG) { vy = -6; onG = false; tone(PIN_BUZZ, N_D5, 20); }
+    if (!onG) {
+      vy += 1;
+      if (vy > 7) vy = 7;
+      py += vy;
+      if (py >= 42) { py = 42; vy = 0; onG = true; }
+    }
+    uint8_t sp = 2;
+    if (score >= 20) sp = 3;
+    if (score >= 50) sp = 4;
+
+    uint16_t spawnMs = 1300 - score * 10;
+    if (spawnMs < 600) spawnMs = 600;
+    if (millis() - tSpawn >= spawnMs) {
+      for (uint8_t i = 0; i < 2; i++)
+        if (ox[i] < -8) { ox[i] = 130; oh[i] = 10 + random(0, 9); break; }
+      tSpawn = millis();
+    }
+    frames++;
+    if (frames % 6 == 0) score++;
+    for (uint8_t i = 0; i < 2; i++) {
+      ox[i] -= sp;
+      if (ox[i] >= 0 && hitRect(12, py, 8, 10, ox[i], 52 - oh[i], 5, oh[i])) {
+        screenOver(PSTR("GAME OVER"), score, PSTR(""), false);
+        return;
+      }
+    }
+
+    display.clearDisplay();
+    display.setTextColor(SSD1306_WHITE);
+    display.setTextSize(1);
+    display.setCursor(0, 0);
+    display.print(F("RUNNER  SKOR:"));
+    display.print(score);
+    display.drawFastHLine(0, 9, SCR_W, SSD1306_WHITE);
+    display.drawFastHLine(0, 52, SCR_W, SSD1306_WHITE);
+    for (uint8_t i = 0; i < 4; i++) {         /* garis tanah bergerak */
+      int16_t dx = 128 - (int16_t)((frames * 2 + i * 34) % 136);
+      if (dx >= 0 && dx <= 122) display.drawFastHLine(dx, 56, 6, SSD1306_WHITE);
+    }
+    for (uint8_t i = 0; i < 2; i++)
+      if (ox[i] > -8) display.fillRect(ox[i], 52 - oh[i], 5, oh[i], SSD1306_WHITE);
+    display.fillRect(12, py, 8, 6, SSD1306_WHITE);          /* badan */
+    if ((frames >> 2) & 1) {
+      display.fillRect(13, py + 6, 2, 3, SSD1306_WHITE);    /* kaki animasi */
+      display.fillRect(17, py + 6, 2, 3, SSD1306_WHITE);
+    } else {
+      display.fillRect(12, py + 6, 2, 3, SSD1306_WHITE);
+      display.fillRect(18, py + 6, 2, 3, SSD1306_WHITE);
+    }
+    display.drawPixel(18, py + 2, SSD1306_BLACK);           /* mata */
+    display.display();
+    frameEnd(tf, 35);
+  }
+}
+
+/* ================= GAME 6: REFLEKS ================= */
+void gameReact() {
+  while (true) {                 /* satu putaran = 5 ronde + ringkasan */
+    uint16_t times[5];
+    uint8_t valid = 0;
+    uint32_t sum = 0;
+    for (uint8_t rd = 0; rd < 5; rd++) {
+      /* fase tunggu: jangan pencet dulu */
+      uint32_t waitMs = (uint32_t)random(1200, 3500);
+      uint32_t t0 = millis();
+      bool foul = false;
+      while (true) {
+        uint32_t tf = millis();
+        btnPoll();
+        if (pressed(B_BACK)) return;
+        if (millis() - t0 >= waitMs) break;
+        if (pressed(B_OK)) { foul = true; break; }
+        display.clearDisplay();
+        display.setTextColor(SSD1306_WHITE);
+        display.setTextSize(1);
+        display.setCursor(0, 0);
+        display.print(F("REFLEKS RONDE "));
+        display.print(rd + 1);
+        display.print(F("/5"));
+        display.drawFastHLine(0, 9, SCR_W, SSD1306_WHITE);
+        display.drawCircle(64, 34, 14, SSD1306_WHITE);
+        display.fillCircle(64, 34, 4, SSD1306_WHITE);
+        textCenter(52, PSTR("JANGAN PENCET DULU"), 1);
+        display.display();
+        frameEnd(tf, 40);
+      }
+      if (foul) {
+        times[rd] = 9999;
+        tone(PIN_BUZZ, N_G4, 200);
+        uint32_t tw = millis();
+        while (millis() - tw < 900) {
+          uint32_t tf = millis();
+          display.clearDisplay();
+          display.setTextColor(SSD1306_WHITE);
+          textCenter(22, PSTR("TERLALU CEPAT!"), 1);
+          textCenter(38, PSTR("TUNGGU SINYAL"), 1);
+          display.display();
+          frameEnd(tf, 40);
+        }
+        continue;
+      }
+      /* target muncul */
+      tone(PIN_BUZZ, N_G6, 70);
+      uint32_t tT = millis();
+      uint16_t ms = 0;
+      while (true) {
+        uint32_t tf = millis();
+        btnPoll();
+        if (pressed(B_BACK)) return;
+        if (pressed(B_OK)) { ms = (uint16_t)(millis() - tT); break; }
+        display.clearDisplay();
+        display.setTextColor(SSD1306_WHITE);
+        display.fillCircle(64, 30, 14, SSD1306_WHITE);
+        textCenter(46, PSTR("TEKAN OK!"), 2);
+        display.display();
+        frameEnd(tf, 30);
+      }
+      times[rd] = ms;
+      valid++;
+      sum += ms;
+      tone(PIN_BUZZ, N_C6, 40);
+      uint32_t tw = millis();
+      while (millis() - tw < 800) {
+        uint32_t tf = millis();
+        display.clearDisplay();
+        display.setTextColor(SSD1306_WHITE);
+        textCenter(18, PSTR("WAKTU"), 1);
+        numCenter(28, 2, ms, PSTR(" ms"));
+        display.display();
+        frameEnd(tf, 40);
+      }
+    }
+    /* ringkasan */
+    uint16_t best = times[0];
+    for (uint8_t i = 1; i < 5; i++)
+      if (times[i] < best) best = times[i];
+    while (true) {
+      uint32_t tf = millis();
+      btnPoll();
+      if (pressed(B_BACK)) { tone(PIN_BUZZ, N_C5, 20); return; }
+      if (pressed(B_OK))   { note(N_C5, 40, 5); note(N_E5, 60, 10); break; }
+      display.clearDisplay();
+      display.setTextColor(SSD1306_WHITE);
+      textCenter(0, PSTR("HASIL REFLEKS"), 1);
+      display.drawFastHLine(0, 9, SCR_W, SSD1306_WHITE);
+      if (valid > 0) {
+        textCenter(13, PSTR("TERBAIK"), 1);
+        numCenter(23, 2, best, PSTR(" ms"));
+        display.setTextSize(1);
+        display.setCursor(0, 44);
+        display.print(F("RATA-RATA: "));
+        display.print(sum / valid);
+        display.print(F(" ms"));
+      } else {
+        textCenter(24, PSTR("TIDAK ADA DATA"), 1);
+      }
+      textCenter(57, PSTR("OK=ULANG  BACK=MENU"), 1);
+      display.display();
+      frameEnd(tf, 50);
+    }
+    /* OK ditekan -> ulang dari ronde 1 */
+  }
+}
+
+/* ================= dispatcher ================= */
+void runGame(uint8_t g) {
+  btnSync();                   /* mulai bersih: tombol dari menu tidak terbawa */
+  switch (g) {
+    case 0:  gameSnake();    break;
+    case 1:  gameFlappy();   break;
+    case 2:  gameBreakout(); break;
+    case 3:  gameDodge();    break;
+    case 4:  gameRunner();   break;
+    case 5:  gameReact();    break;
+  }
+}
+
+void setup() {
+  btnInit();
+  pinMode(PIN_BUZZ, OUTPUT);
+  if (!display.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR)) {
+    for (;;) { tone(PIN_BUZZ, 220, 200); delay(400); }   /* layar tidak ketemu */
+  }
+  display.setTextColor(SSD1306_WHITE);
+  display.setTextWrap(false);
+  display.clearDisplay();
+  display.display();
+}
+
+void loop() {
+  screenIdle();      /* 1. tunggu tombol ON            */
+  screenBoot();      /* 2. boot + loading bar          */
+  screenLogo();      /* 3. logo 5 detik                */
+  while (true) {
+    uint8_t g = menuRun();                     /* 4. menu  */
+    if (g == 255) { screenBoot(); screenLogo(); continue; }
+    runGame(g);                                /* 5. main  */
+  }
+}

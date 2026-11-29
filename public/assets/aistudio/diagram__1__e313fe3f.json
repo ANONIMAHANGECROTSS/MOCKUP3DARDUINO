@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "editor": "circzy",
+  "board": "uno",
+  "parts": [
+    { "id": "uno",     "type": "arduino-uno", "x": 0,   "y": 0,    "rotate": 0, "flip": false, "color": "", "value": "", "level": 0 },
+    { "id": "oled",    "type": "ssd1306",     "x": 60,  "y": -180, "rotate": 0, "flip": false, "color": "", "value": "", "level": 0 },
+    { "id": "btnOn",   "type": "pushbutton",  "x": 260, "y": -160, "rotate": 0, "flip": false, "color": "", "value": "", "level": 0 },
+    { "id": "btnLeft", "type": "pushbutton",  "x": 340, "y": -160, "rotate": 0, "flip": false, "color": "", "value": "", "level": 0 },
+    { "id": "btnRight","type": "pushbutton",  "x": 420, "y": -160, "rotate": 0, "flip": false, "color": "", "value": "", "level": 0 },
+    { "id": "btnOk",   "type": "pushbutton",  "x": 500, "y": -160, "rotate": 0, "flip": false, "color": "", "value": "", "level": 0 },
+    { "id": "btnBack", "type": "pushbutton",  "x": 580, "y": -160, "rotate": 0, "flip": false, "color": "", "value": "", "level": 0 },
+    { "id": "bz",      "type": "buzzer",     "x": 660, "y": -160, "rotate": 0, "flip": false, "color": "", "value": "", "level": 0 }
+  ],
+  "wires": [
+    { "id": "w1",  "from": { "partId": "oled", "pin": "VDD" }, "to": { "partId": "uno", "pin": "5V" },    "color": "#d92b2b", "points": [] },
+    { "id": "w2",  "from": { "partId": "oled", "pin": "GND" }, "to": { "partId": "uno", "pin": "GND.1" }, "color": "#1c1c1c", "points": [] },
+    { "id": "w3",  "from": { "partId": "oled", "pin": "SDA" }, "to": { "partId": "uno", "pin": "A4" },    "color": "#1f9d48", "points": [] },
+    { "id": "w4",  "from": { "partId": "oled", "pin": "SCK" }, "to": { "partId": "uno", "pin": "A5" },    "color": "#f2c80f", "points": [] },
+    { "id": "w5",  "from": { "partId": "btnOn",    "pin": "1.l" }, "to": { "partId": "uno", "pin": "2" },     "color": "#f07f13", "points": [] },
+    { "id": "w6",  "from": { "partId": "btnOn",    "pin": "2.r" }, "to": { "partId": "uno", "pin": "GND.1" }, "color": "#1c1c1c", "points": [] },
+    { "id": "w7",  "from": { "partId": "btnLeft",  "pin": "1.l" }, "to": { "partId": "uno", "pin": "3" },     "color": "#f07f13", "points": [] },
+    { "id": "w8",  "from": { "partId": "btnLeft",  "pin": "2.r" }, "to": { "partId": "uno", "pin": "GND.1" }, "color": "#1c1c1c", "points": [] },
+    { "id": "w9",  "from": { "partId": "btnRight", "pin": "1.l" }, "to": { "partId": "uno", "pin": "4" },     "color": "#f07f13", "points": [] },
+    { "id": "w10", "from": { "partId": "btnRight", "pin": "2.r" }, "to": { "partId": "uno", "pin": "GND.1" }, "color": "#1c1c1c", "points": [] },
+    { "id": "w11", "from": { "partId": "btnOk",    "pin": "1.l" }, "to": { "partId": "uno", "pin": "5" },     "color": "#f07f13", "points": [] },
+    { "id": "w12", "from": { "partId": "btnOk",    "pin": "2.r" }, "to": { "partId": "uno", "pin": "GND.1" }, "color": "#1c1c1c", "points": [] },
+    { "id": "w13", "from": { "partId": "btnBack",  "pin": "1.l" }, "to": { "partId": "uno", "pin": "6" },     "color": "#f07f13", "points": [] },
+    { "id": "w14", "from": { "partId": "btnBack",  "pin": "2.r" }, "to": { "partId": "uno", "pin": "GND.1" }, "color": "#1c1c1c", "points": [] },
+    { "id": "w15", "from": { "partId": "bz", "pin": "2" }, "to": { "partId": "uno", "pin": "8" },     "color": "#1f9d48", "points": [] },
+    { "id": "w16", "from": { "partId": "bz", "pin": "1" }, "to": { "partId": "uno", "pin": "GND.1" }, "color": "#1c1c1c", "points": [] }
+  ]
+}
