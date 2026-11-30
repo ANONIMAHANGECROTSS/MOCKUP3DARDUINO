@@ -475,17 +475,34 @@ export function buildCasingShellGeometry({
   }
 
   if (profile.hasAntenna) {
-    const antBaseGeo = new THREE.CylinderGeometry(0.22, 0.28, 0.45, 16);
-    const antRodGeo = new THREE.CylinderGeometry(0.1, 0.15, 2.9, 16);
-    const antTipGeo = new THREE.SphereGeometry(0.14, 12, 12);
+    // Telescopic antenna: knurled base joint, two metal segments with
+    // coupling rings, a dark rubber grip collar and a steel tip ball.
+    const antX = W / 2 - 1.1;
+    const antBaseGeo = new THREE.CylinderGeometry(0.24, 0.3, 0.5, 16);
+    const gripGeo = new THREE.CylinderGeometry(0.2, 0.24, 0.35, 16);
+    const seg1Geo = new THREE.CylinderGeometry(0.13, 0.16, 1.15, 14);
+    const ringGeo = new THREE.CylinderGeometry(0.17, 0.17, 0.09, 14);
+    const seg2Geo = new THREE.CylinderGeometry(0.09, 0.12, 1.05, 12);
+    const seg3Geo = new THREE.CylinderGeometry(0.05, 0.08, 0.85, 10);
+    const tipGeo = new THREE.SphereGeometry(0.12, 12, 12);
     const antBase = new THREE.Mesh(antBaseGeo, metalMat);
-    antBase.position.set(W / 2 - 1.1, H / 2 + 0.2, -0.05);
-    const antRod = new THREE.Mesh(antRodGeo, bezelMat);
-    antRod.position.set(W / 2 - 1.1, H / 2 + 1.75, -0.05);
-    const antTip = new THREE.Mesh(antTipGeo, accentMat);
-    antTip.position.set(W / 2 - 1.1, H / 2 + 3.22, -0.05);
-    bottomGroup.add(antBase, antRod, antTip);
-    disposables.push(antBaseGeo, antRodGeo, antTipGeo);
+    antBase.position.set(antX, H / 2 + 0.22, -0.05);
+    const grip = new THREE.Mesh(gripGeo, bezelMat);
+    grip.position.set(antX, H / 2 + 0.55, -0.05);
+    const seg1 = new THREE.Mesh(seg1Geo, metalMat);
+    seg1.position.set(antX, H / 2 + 1.22, -0.05);
+    const ring1 = new THREE.Mesh(ringGeo, bezelMat);
+    ring1.position.set(antX, H / 2 + 1.78, -0.05);
+    const seg2 = new THREE.Mesh(seg2Geo, metalMat);
+    seg2.position.set(antX, H / 2 + 2.3, -0.05);
+    const ring2 = new THREE.Mesh(ringGeo, bezelMat);
+    ring2.position.set(antX, H / 2 + 2.8, -0.05);
+    const seg3 = new THREE.Mesh(seg3Geo, metalMat);
+    seg3.position.set(antX, H / 2 + 3.2, -0.05);
+    const tip = new THREE.Mesh(tipGeo, accentMat);
+    tip.position.set(antX, H / 2 + 3.65, -0.05);
+    bottomGroup.add(antBase, grip, seg1, ring1, seg2, ring2, seg3, tip);
+    disposables.push(antBaseGeo, gripGeo, seg1Geo, ringGeo, seg2Geo, seg3Geo, tipGeo);
   }
 
   if (profile.hasRackEars) {

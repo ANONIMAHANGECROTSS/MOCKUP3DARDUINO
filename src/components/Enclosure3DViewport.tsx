@@ -649,6 +649,7 @@ export const Enclosure3DViewport: React.FC<Enclosure3DViewportProps> = ({
       hardware,
       W,
       H,
+      D,
       wall,
       pcbZ,
       internalsGroup,
