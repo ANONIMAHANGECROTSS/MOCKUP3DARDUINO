@@ -124,6 +124,51 @@ const THEME_MAP: Record<CasingTheme, ThemeTokens> = {
     btnBorder: 'border-stone-700/70',
     screwColor: '#a8a29e',
   },
+  'cyber-yellow': {
+    shellBg: 'bg-gradient-to-b from-[#f5f0d8] via-[#e8dfb0] to-[#d6cb8e]',
+    shellBorder: 'border-[#b3a55e]/70',
+    shellInnerShadow:
+      'shadow-[0_28px_60px_-15px_rgba(0,0,0,0.7),inset_0_2px_2px_rgba(255,255,255,0.85),inset_0_-4px_10px_rgba(0,0,0,0.18)]',
+    faceplateBg: 'bg-[#eae2bd]',
+    accentBg: 'bg-amber-500',
+    accentText: 'text-amber-600',
+    textPrimary: 'text-stone-900',
+    textMuted: 'text-stone-600',
+    btnBg: 'bg-gradient-to-b from-[#fbf7e3] to-[#e3dab2]',
+    btnText: 'text-stone-900',
+    btnBorder: 'border-amber-700/50',
+    screwColor: '#b0a268',
+  },
+  'tactical-orange': {
+    shellBg: 'bg-gradient-to-b from-[#3a3a3c] via-[#2b2b2d] to-[#1e1e20]',
+    shellBorder: 'border-[#c2410c]/60',
+    shellInnerShadow:
+      'shadow-[0_28px_60px_-15px_rgba(0,0,0,0.85),inset_0_1px_1px_rgba(255,255,255,0.1),inset_0_-4px_10px_rgba(0,0,0,0.5)]',
+    faceplateBg: 'bg-[#262628]',
+    accentBg: 'bg-orange-600',
+    accentText: 'text-orange-400',
+    textPrimary: 'text-stone-100',
+    textMuted: 'text-stone-400',
+    btnBg: 'bg-gradient-to-b from-[#4a4a4d] to-[#353538]',
+    btnText: 'text-stone-100',
+    btnBorder: 'border-orange-800/70',
+    screwColor: '#57534e',
+  },
+  'slate-pro': {
+    shellBg: 'bg-gradient-to-b from-[#4b5563] via-[#39414d] to-[#272d36]',
+    shellBorder: 'border-slate-500/50',
+    shellInnerShadow:
+      'shadow-[0_28px_60px_-15px_rgba(0,0,0,0.82),inset_0_1px_1px_rgba(255,255,255,0.14),inset_0_-4px_10px_rgba(0,0,0,0.42)]',
+    faceplateBg: 'bg-[#333a45]',
+    accentBg: 'bg-sky-400',
+    accentText: 'text-sky-300',
+    textPrimary: 'text-slate-100',
+    textMuted: 'text-slate-400',
+    btnBg: 'bg-gradient-to-b from-[#5b6572] to-[#434c58]',
+    btnText: 'text-slate-100',
+    btnBorder: 'border-slate-500/60',
+    screwColor: '#64748b',
+  },
 };
 
 const HexScrew: React.FC<{ color: string }> = ({ color }) => (

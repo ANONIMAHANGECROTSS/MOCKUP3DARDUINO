@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { Film, Maximize2, Minimize2, X } from 'lucide-react';
 import type {
   CasingLayoutSpec,
   CasingProfile,
@@ -14,6 +15,12 @@ import type { HardwareTelemetry, VirtualArduinoRuntime } from '../engine/virtual
 import { getBoardPhysicalSpec } from '../engine/casingCatalog';
 import { buildCasingShellGeometry } from './three/casingGeometries3d';
 import { buildCirczyInternals3D } from './three/circzyBoards3d';
+import {
+  CinematicDirector,
+  createCaptionTexture,
+  createPartGlowMesh,
+  type CinematicPart,
+} from './three/cinematicRecorder';
 
 interface Enclosure3DViewportProps {
   hardware: DetectedHardware;
@@ -30,6 +37,8 @@ interface Enclosure3DViewportProps {
   onButtonPressChange: (btn: DetectedButton, isDown: boolean) => void;
   onSwitchToggle: (pin: string, activeLow: boolean) => void;
   onKeypadPress: (key: string) => void;
+  cinematicRequestRef?: React.RefObject<{ start: () => void } | null>;
+  onCinematicStateChange?: (state: { active: boolean; progress: number }) => void;
 }
 
 type CameraPreset = 'iso' | 'front' | 'ports' | 'top';
@@ -296,11 +305,19 @@ export const Enclosure3DViewport: React.FC<Enclosure3DViewportProps> = ({
   onButtonPressChange,
   onSwitchToggle,
   onKeypadPress,
+  cinematicRequestRef,
+  onCinematicStateChange,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const [explodeRatio, setExplodeRatio] = useState<number>(0);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('iso');
   const [hoveredLabel, setHoveredLabel] = useState<string | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [cinematicActive, setCinematicActive] = useState<boolean>(false);
+  const [cinematicProgress, setCinematicProgress] = useState<number>(0);
+  const [cinematicRecording, setCinematicRecording] = useState<boolean>(false);
+  const [cinematicStatus, setCinematicStatus] = useState<string | null>(null);
 
   const liveRef = useRef({
     hardware,
@@ -337,9 +354,61 @@ export const Enclosure3DViewport: React.FC<Enclosure3DViewportProps> = ({
     setExplodeRatio(xrayMode ? 1 : 0);
   }, [xrayMode]);
 
+  // === Fullscreen handling (container-level, HUD stays visible) ===
+  useEffect(() => {
+    const onFsChange = () => {
+      const active = Boolean(document.fullscreenElement);
+      setIsFullscreen(active);
+      // Leaving fullscreen while the cinematic tour is running should not
+      // leave the page stuck in tour mode.
+      if (!active && cinematicActiveRef.current) {
+        stopCinematicRef.current?.();
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+    } else {
+      void el.requestFullscreen().catch(() => {});
+    }
+  }, []);
+
+  // Esc closes cinematic mode too
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && cinematicActiveRef.current) {
+        stopCinematicRef.current?.();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   const cameraCtrlRef = useRef<{
     setPreset: (preset: CameraPreset) => void;
+    startCinematic: (record: boolean) => void;
+    stopCinematic: () => void;
   } | null>(null);
+
+  const cinematicActiveRef = useRef(false);
+  const stopCinematicRef = useRef<(() => void) | null>(null);
+  const onCinematicStateChangeRef = useRef(onCinematicStateChange);
+  onCinematicStateChangeRef.current = onCinematicStateChange;
+
+  // Allow parent (App) to trigger the cinematic tour via ref
+  useEffect(() => {
+    if (cinematicRequestRef) {
+      cinematicRequestRef.current = {
+        start: () => cameraCtrlRef.current?.startCinematic(true),
+      };
+    }
+  }, [cinematicRequestRef]);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -527,7 +596,7 @@ export const Enclosure3DViewport: React.FC<Enclosure3DViewportProps> = ({
 
     // === 2. CIRCZY-ACCURATE 3D INTERNALS (MCU PCB, BREADBOARD, MODULES, DUPONT WIRES) ===
     const pcbZ = -D * 0.5 + 0.34;
-    buildCirczyInternals3D({
+    const internalsResult = buildCirczyInternals3D({
       hardware,
       W,
       H,
@@ -538,6 +607,217 @@ export const Enclosure3DViewport: React.FC<Enclosure3DViewportProps> = ({
       metalMat,
       bezelMat,
     });
+
+    // === 2b. CINEMATIC TOUR INFRASTRUCTURE ===
+    // The director drives camera + lid + captions; the glow mesh and caption
+    // sprite are (re)created per shot. MediaRecorder captures the canvas
+    // stream so the finished tour auto-downloads as a .webm video.
+    const boardCenterWorld = internalsResult.boardCenter.clone();
+    const enclosureRadius = Math.max(W, H) * 0.75;
+    const boardName = getBoardPhysicalSpec(hardware.boardFamily, hardware.boardType).label;
+
+    const cinematicParts: CinematicPart[] = internalsResult.cinematicParts.map((p) => ({
+      center: p.center,
+      radius: p.radius,
+      title: p.label,
+      description: p.description,
+      color: p.color,
+    }));
+
+    const director = new CinematicDirector();
+    director.configure(cinematicParts, boardCenterWorld, enclosureRadius, boardName);
+
+    const cinematicOverlay = new THREE.Group();
+    cinematicOverlay.visible = false;
+    deviceRoot.add(cinematicOverlay);
+
+    let activeGlow: { group: THREE.Group; dispose: () => void } | null = null;
+    let captionSprite: THREE.Sprite | null = null;
+    let captionTex: THREE.CanvasTexture | null = null;
+    let mediaRecorder: MediaRecorder | null = null;
+    let recorderChunks: Blob[] = [];
+
+    const clearCinematicOverlay = () => {
+      if (activeGlow) {
+        cinematicOverlay.remove(activeGlow.group);
+        activeGlow.dispose();
+        activeGlow = null;
+      }
+      if (captionSprite) {
+        cinematicOverlay.remove(captionSprite);
+        captionSprite = null;
+      }
+      if (captionTex) {
+        captionTex.dispose();
+        captionTex = null;
+      }
+    };
+
+    const applyCinematicFrame = (
+      state: ReturnType<CinematicDirector['update']>,
+    ) => {
+      // Lid follows the director (exploded opening)
+      const lidT = state.lidRatio;
+      currentLidZ = lidT * 4.4;
+      const r = lidT;
+      topLidGroup.position.set(0, r * 3.1, currentLidZ);
+      topLidGroup.rotation.x = -r * 0.22;
+      // Fade shell so internals are visible during the tour
+      shellMat.transparent = lidT > 0.01;
+      shellMat.opacity = lidT > 0.01 ? 0.4 : 1;
+      shellMat.depthWrite = lidT <= 0.01;
+      shellMat.needsUpdate = true;
+      secondaryMat.transparent = lidT > 0.01;
+      secondaryMat.opacity = lidT > 0.01 ? 0.45 : 1;
+      secondaryMat.depthWrite = lidT <= 0.01;
+      secondaryMat.needsUpdate = true;
+
+      // Camera
+      camera.position.copy(state.cameraPos);
+      controls.target.copy(state.cameraTarget);
+      controls.update();
+
+      // Per-part glow + caption sprite (world-anchored, top-left of the part)
+      const shotPart = cinematicParts[state.shotIndex - 2];
+      if (state.caption && state.shotLabel.startsWith('part-') && shotPart) {
+        if (!activeGlow || activeGlow.group.userData.partIndex !== state.shotIndex) {
+          clearCinematicOverlay();
+          activeGlow = createPartGlowMesh(shotPart);
+          activeGlow.group.userData.partIndex = state.shotIndex;
+          cinematicOverlay.add(activeGlow.group);
+        }
+        // Pulsing glow
+        const pulse = 0.55 + 0.45 * Math.sin(state.time * 4.5);
+        const s = shotPart.radius * (1.28 + 0.06 * pulse);
+        activeGlow.group.scale.setScalar(s / (shotPart.radius * 1.35));
+        const glowLineMat = activeGlow.group.children[0] as THREE.LineSegments;
+        (glowLineMat.material as THREE.LineBasicMaterial).opacity = 0.55 + 0.4 * pulse;
+
+        if (!captionSprite) {
+          captionTex = createCaptionTexture(state.caption);
+          const mat = new THREE.SpriteMaterial({
+            map: captionTex,
+            transparent: true,
+            depthTest: false,
+          });
+          captionSprite = new THREE.Sprite(mat);
+          captionSprite.scale.set(3.6, 1.24, 1);
+          captionSprite.renderOrder = 999;
+          cinematicOverlay.add(captionSprite);
+          disposables.push(mat);
+        } else if (captionTex) {
+          captionTex.dispose();
+          captionTex = createCaptionTexture(state.caption);
+          (captionSprite.material as THREE.SpriteMaterial).map = captionTex;
+          (captionSprite.material as THREE.SpriteMaterial).needsUpdate = true;
+        }
+        // Anchor caption above-left of the part, facing the camera
+        const toCam = camera.position.clone().sub(shotPart.center).normalize();
+        captionSprite.position
+          .copy(shotPart.center)
+          .addScaledVector(toCam, shotPart.radius * 1.15)
+          .add(new THREE.Vector3(-shotPart.radius * 0.5, shotPart.radius * 0.75, 0));
+      } else if (state.caption && state.caption.title === boardName && !captionSprite) {
+        // Hero shot intro caption
+        captionTex = createCaptionTexture(state.caption);
+        const mat = new THREE.SpriteMaterial({ map: captionTex, transparent: true, depthTest: false });
+        captionSprite = new THREE.Sprite(mat);
+        captionSprite.scale.set(4.2, 1.45, 1);
+        captionSprite.renderOrder = 999;
+        captionSprite.position.copy(boardCenterWorld).add(new THREE.Vector3(0, H * 0.85, 1.4));
+        cinematicOverlay.add(captionSprite);
+        disposables.push(mat);
+      } else if (state.caption && captionSprite && captionTex) {
+        captionTex.dispose();
+        captionTex = createCaptionTexture(state.caption);
+        (captionSprite.material as THREE.SpriteMaterial).map = captionTex;
+        (captionSprite.material as THREE.SpriteMaterial).needsUpdate = true;
+        if (!state.shotLabel.startsWith('part-')) {
+          captionSprite.position
+            .copy(boardCenterWorld)
+            .add(new THREE.Vector3(0, H * 0.85, 1.4));
+        }
+      }
+    };
+
+    const startCinematic = (record: boolean) => {
+      clearCinematicOverlay();
+      cinematicOverlay.visible = true;
+      controls.enabled = false;
+      director.start();
+      cinematicActiveRef.current = true;
+      setCinematicActive(true);
+      setCinematicProgress(0);
+      onCinematicStateChangeRef.current?.({ active: true, progress: 0 });
+
+      if (record && 'MediaRecorder' in window && typeof renderer.domElement.captureStream === 'function') {
+        try {
+          const stream = renderer.domElement.captureStream(60);
+          const mime = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find(
+            (m) => MediaRecorder.isTypeSupported(m),
+          );
+          recorderChunks = [];
+          mediaRecorder = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 8_000_000 } : undefined);
+          mediaRecorder.ondataavailable = (e) => {
+            if (e.data.size > 0) recorderChunks.push(e.data);
+          };
+          mediaRecorder.onstop = () => {
+            const blob = new Blob(recorderChunks, { type: 'video/webm' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `caseforge-cinematic-${Date.now()}.webm`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 4000);
+            recorderChunks = [];
+          };
+          mediaRecorder.start(250);
+          setCinematicRecording(true);
+          setCinematicStatus('Recording cinematic…');
+        } catch {
+          mediaRecorder = null;
+          setCinematicStatus('Recording unsupported — playing tour only');
+        }
+      } else if (record) {
+        setCinematicStatus('Recording unsupported — playing tour only');
+      }
+      needsRender = true;
+    };
+
+    const stopCinematic = () => {
+      director.stop();
+      cinematicActiveRef.current = false;
+      setCinematicActive(false);
+      setCinematicRecording(false);
+      setCinematicStatus(null);
+      onCinematicStateChangeRef.current?.({ active: false, progress: 1 });
+      if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+        mediaRecorder.requestData();
+        mediaRecorder.stop();
+      }
+      mediaRecorder = null;
+      clearCinematicOverlay();
+      cinematicOverlay.visible = false;
+      // Restore shell + lid + camera
+      shellMat.transparent = profile.isTranslucent;
+      shellMat.opacity = profile.opacity;
+      shellMat.depthWrite = !profile.isTranslucent;
+      shellMat.needsUpdate = true;
+      secondaryMat.transparent = profile.isTranslucent;
+      secondaryMat.opacity = profile.isTranslucent ? 0.55 : 1;
+      secondaryMat.depthWrite = !profile.isTranslucent;
+      secondaryMat.needsUpdate = true;
+      currentLidZ = 0;
+      topLidGroup.position.set(0, 0, 0);
+      topLidGroup.rotation.x = 0;
+      controls.enabled = true;
+      setCameraTarget('iso');
+      needsRender = true;
+    };
+
+    stopCinematicRef.current = stopCinematic;
 
     // === 3. ALIGNED SIDE / EDGE PORTS & ACTUATORS ===
     let servoHornPivot: THREE.Group | null = null;
@@ -1042,6 +1322,7 @@ export const Enclosure3DViewport: React.FC<Enclosure3DViewportProps> = ({
     let lastTime = performance.now();
     let lastScreenSig = '';
     let lastStateSig = '';
+    let lastCineProgress = -1;
     let currentLidZ = 0;
     let disposed = false;
     let needsRender = true;
@@ -1057,6 +1338,8 @@ export const Enclosure3DViewport: React.FC<Enclosure3DViewportProps> = ({
         setCameraTarget(preset);
         requestRender();
       },
+      startCinematic,
+      stopCinematic,
     };
 
     controls.addEventListener('change', requestRender);
@@ -1096,6 +1379,47 @@ export const Enclosure3DViewport: React.FC<Enclosure3DViewportProps> = ({
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
       const st = liveRef.current;
+
+      // === Cinematic tour tick (drives camera, lid, glow, captions) ===
+      if (director.isRunning) {
+        const cine = director.update(dt);
+        applyCinematicFrame(cine);
+        if (Math.abs(cine.progress - lastCineProgress) > 0.004) {
+          lastCineProgress = cine.progress;
+          setCinematicProgress(cine.progress);
+          onCinematicStateChangeRef.current?.({ active: true, progress: cine.progress });
+        }
+        if (!director.isRunning) {
+          // Tour finished on its own → stop recorder (triggers download) & restore
+          if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+            mediaRecorder.requestData();
+            mediaRecorder.stop();
+          }
+          mediaRecorder = null;
+          cinematicActiveRef.current = false;
+          setCinematicActive(false);
+          setCinematicRecording(false);
+          setCinematicStatus('Cinematic saved ✓');
+          setTimeout(() => setCinematicStatus(null), 3500);
+          onCinematicStateChangeRef.current?.({ active: false, progress: 1 });
+          clearCinematicOverlay();
+          cinematicOverlay.visible = false;
+          shellMat.transparent = profile.isTranslucent;
+          shellMat.opacity = profile.opacity;
+          shellMat.depthWrite = !profile.isTranslucent;
+          shellMat.needsUpdate = true;
+          secondaryMat.transparent = profile.isTranslucent;
+          secondaryMat.opacity = profile.isTranslucent ? 0.55 : 1;
+          secondaryMat.depthWrite = !profile.isTranslucent;
+          secondaryMat.needsUpdate = true;
+          currentLidZ = 0;
+          topLidGroup.position.set(0, 0, 0);
+          topLidGroup.rotation.x = 0;
+          controls.enabled = true;
+          setCameraTarget('iso');
+        }
+        needsRender = true;
+      }
 
       if (screenCtx && screenCanvas && screenTex) {
         const sig = `${st.powered}-${st.oledTint}-${st.telemetry.oledVersion}-${st.telemetry.lcdVersion}-${st.telemetry.tftVersion}-${st.telemetry.neopixelVersion}-${st.telemetry.tm1637Version}-${st.telemetry.max7219Version}`;
@@ -1256,6 +1580,14 @@ export const Enclosure3DViewport: React.FC<Enclosure3DViewportProps> = ({
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointerup', onPointerUp);
+      if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+        mediaRecorder.stop();
+      }
+      mediaRecorder = null;
+      clearCinematicOverlay();
+      cinematicActiveRef.current = false;
+      cameraCtrlRef.current = null;
+      stopCinematicRef.current = null;
       controls.dispose();
       pmrem.dispose();
       for (const d of disposables) d.dispose();
@@ -1268,9 +1600,19 @@ export const Enclosure3DViewport: React.FC<Enclosure3DViewportProps> = ({
     cameraCtrlRef.current?.setPreset(preset);
   };
 
+  const handleStartCinematic = () => {
+    cameraCtrlRef.current?.startCinematic(true);
+  };
+
+  const handleStopCinematic = () => {
+    cameraCtrlRef.current?.stopCinematic();
+  };
+
   return (
-    <div className="relative w-full flex flex-col">
-      <div className="relative w-full h-[360px] sm:h-[440px] lg:h-[520px] rounded-2xl overflow-hidden border border-slate-800 bg-[#0a0d14]">
+    <div ref={rootRef} className={`relative w-full flex flex-col ${isFullscreen ? 'h-full bg-[#0a0d14]' : ''}`}>
+      <div
+        className={`relative w-full ${isFullscreen ? 'h-full' : 'h-[360px] sm:h-[440px] lg:h-[520px]'} rounded-2xl overflow-hidden border border-slate-800 bg-[#0a0d14]`}
+      >
         <div
           ref={mountRef}
           data-testid="enclosure-3d-canvas"
@@ -1278,6 +1620,7 @@ export const Enclosure3DViewport: React.FC<Enclosure3DViewportProps> = ({
         />
 
         {/* Top HUD Bar: Camera Presets + Exploded Lid Slider (zero overlap on 390px mobile) */}
+        {!cinematicActive && (
         <div className="absolute top-2 inset-x-2 flex flex-wrap items-center justify-between gap-1.5 pointer-events-none">
           <div className="pointer-events-auto flex items-center gap-0.5 sm:gap-1 bg-[#0e121a] border border-slate-700/80 rounded-lg p-1">
             {(['iso', 'front', 'ports', 'top'] as CameraPreset[]).map((p) => (
@@ -1297,28 +1640,94 @@ export const Enclosure3DViewport: React.FC<Enclosure3DViewportProps> = ({
             ))}
           </div>
 
-          <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2 bg-[#0e121a] border border-slate-700/80 rounded-lg px-2 sm:px-2.5 py-1 min-h-[36px]">
-            <label
-              htmlFor="lid-explode-range"
-              className="text-[10px] sm:text-[11px] font-mono text-slate-300 whitespace-nowrap"
+          <div className="pointer-events-auto flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 sm:gap-2 bg-[#0e121a] border border-slate-700/80 rounded-lg px-2 sm:px-2.5 py-1 min-h-[36px]">
+              <label
+                htmlFor="lid-explode-range"
+                className="text-[10px] sm:text-[11px] font-mono text-slate-300 whitespace-nowrap"
+              >
+                Lid
+              </label>
+              <input
+                id="lid-explode-range"
+                data-testid="lid-explode-slider"
+                type="range"
+                min={0}
+                max={100}
+                value={Math.round(explodeRatio * 100)}
+                onChange={(e) => setExplodeRatio(Number(e.target.value) / 100)}
+                className="w-14 sm:w-20 accent-orange-500 cursor-pointer"
+              />
+              <span className="text-[10px] sm:text-[11px] font-mono text-orange-300 w-7 sm:w-8 text-right">
+                {Math.round(explodeRatio * 100)}%
+              </span>
+            </div>
+
+            {/* Cinematic trigger — outside the canvas so it never occludes the 3D scene */}
+            <button
+              type="button"
+              data-testid="cinematic-button"
+              onClick={handleStartCinematic}
+              title="Record a cinematic tour video of this build (auto-downloads .webm)"
+              className="pointer-events-auto min-h-[36px] px-2.5 sm:px-3 rounded-lg bg-[#0e121a] border border-orange-500/60 text-orange-300 hover:bg-orange-500/15 hover:text-orange-200 inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
             >
-              Lid
-            </label>
-            <input
-              id="lid-explode-range"
-              data-testid="lid-explode-slider"
-              type="range"
-              min={0}
-              max={100}
-              value={Math.round(explodeRatio * 100)}
-              onChange={(e) => setExplodeRatio(Number(e.target.value) / 100)}
-              className="w-14 sm:w-20 accent-orange-500 cursor-pointer"
-            />
-            <span className="text-[10px] sm:text-[11px] font-mono text-orange-300 w-7 sm:w-8 text-right">
-              {Math.round(explodeRatio * 100)}%
-            </span>
+              <Film className="w-3.5 h-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Cinematic</span>
+              <span className="sm:hidden">Rec</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="fullscreen-button"
+              onClick={toggleFullscreen}
+              title="Fullscreen 3D view"
+              className="pointer-events-auto min-h-[36px] w-9 sm:w-10 rounded-lg bg-[#0e121a] border border-slate-700/80 text-slate-300 hover:text-white hover:border-slate-500 inline-flex items-center justify-center transition-colors cursor-pointer"
+            >
+              {isFullscreen ? (
+                <Minimize2 className="w-4 h-4" aria-hidden="true" />
+              ) : (
+                <Maximize2 className="w-4 h-4" aria-hidden="true" />
+              )}
+            </button>
           </div>
         </div>
+        )}
+
+        {/* Cinematic overlay UI: progress bar + stop button + recording badge */}
+        {cinematicActive && (
+          <>
+            <div className="absolute top-0 inset-x-0 h-1 bg-slate-800/80">
+              <div
+                className="h-full bg-gradient-to-r from-orange-500 via-amber-400 to-emerald-400 transition-[width] duration-100"
+                style={{ width: `${Math.round(cinematicProgress * 100)}%` }}
+              />
+            </div>
+            <div className="absolute top-2.5 right-2.5 flex items-center gap-2">
+              {cinematicRecording && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-rose-600/90 text-white text-[11px] font-mono font-bold">
+                  <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
+                  REC
+                </span>
+              )}
+              <button
+                type="button"
+                data-testid="cinematic-stop"
+                onClick={handleStopCinematic}
+                className="min-h-[34px] px-3 rounded-md bg-[#0e121a]/95 border border-slate-600 text-slate-200 hover:text-white hover:border-slate-400 inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+                Stop
+              </button>
+            </div>
+          </>
+        )}
+
+        {/* Cinematic status toast */}
+        {cinematicStatus && !cinematicActive && (
+          <div className="absolute bottom-2.5 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-lg bg-[#0e121a]/95 border border-slate-700 text-[11px] font-mono text-emerald-300 pointer-events-none">
+            {cinematicStatus}
+          </div>
+        )}
 
         {/* Bottom-Left Hover Target / Interaction Hint */}
         <div className="hidden sm:block absolute bottom-2.5 left-2.5 bg-[#0e121a] border border-slate-800 rounded-lg px-2.5 py-1 text-[11px] font-mono text-slate-300 pointer-events-none">

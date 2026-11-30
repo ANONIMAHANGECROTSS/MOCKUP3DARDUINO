@@ -157,7 +157,7 @@ test('headless Circzy circuits generate authentic screenless enclosures (hasScre
     const layout = generateCasingLayout(hw);
     assert.equal(layout.hasScreen, false);
     assert.equal(
-      layout.cutouts.some((c) => c.kind === 'oled' || c.kind === 'lcd'),
+      layout.cutouts.some((c) => c.kind === 'display'),
       false,
     );
   }

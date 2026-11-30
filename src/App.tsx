@@ -66,6 +66,9 @@ const CASING_THEMES: Array<{ id: CasingTheme; label: string; swatch: string }> =
   { id: 'retro-indigo', label: 'Retro Indigo', swatch: '#4c45b2' },
   { id: 'atomic-smoke', label: 'Smoke Clear', swatch: '#475569' },
   { id: 'tactical-olive', label: 'Field Olive', swatch: '#495443' },
+  { id: 'cyber-yellow', label: 'Cyber Yellow', swatch: '#eab308' },
+  { id: 'tactical-orange', label: 'Tactical Orange', swatch: '#ea580c' },
+  { id: 'slate-pro', label: 'Slate Pro', swatch: '#475569' },
 ];
 
 const OLED_TINTS: Array<{ id: OledTint; label: string; dot: string }> = [
@@ -133,6 +136,7 @@ export default function App() {
   const [oledTint, setOledTint] = useState<OledTint>('flipper-amber');
   const [xrayMode, setXrayMode] = useState<boolean>(false);
   const [powered, setPowered] = useState<boolean>(true);
+  const cinematicRequestRef = useRef<{ start: () => void } | null>(null);
   const [muted, setMuted] = useState<boolean>(false);
 
   const [compileError, setCompileError] = useState<string | null>(null);
@@ -894,6 +898,15 @@ export default function App() {
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
+                  data-testid="cinematic-global-button"
+                  onClick={() => cinematicRequestRef.current?.start()}
+                  className="flex-1 min-h-[38px] px-2.5 rounded-lg border text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer bg-orange-500/15 border-orange-500/60 text-orange-200 hover:bg-orange-500/25"
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>Cinematic</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setXrayMode((v) => !v)}
                   className={`flex-1 min-h-[38px] px-2.5 rounded-lg border text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer ${
                     xrayMode
@@ -1002,6 +1015,7 @@ export default function App() {
                     onButtonPressChange={handleButtonPressChange}
                     onSwitchToggle={handleSwitchToggle}
                     onKeypadPress={handleKeypadPress}
+                    cinematicRequestRef={cinematicRequestRef}
                   />
                 ) : (
                   <div className="w-full flex flex-col items-center py-2 overflow-x-auto">

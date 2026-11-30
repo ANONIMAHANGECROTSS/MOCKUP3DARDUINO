@@ -31,7 +31,10 @@ export type CasingTheme =
   | 'obsidian'
   | 'retro-indigo'
   | 'atomic-smoke'
-  | 'tactical-olive';
+  | 'tactical-olive'
+  | 'cyber-yellow'
+  | 'tactical-orange'
+  | 'slate-pro';
 
 export type OledTint = 'ice-white' | 'flipper-amber' | 'phosphor-cyan' | 'matrix-green';
 
@@ -165,7 +168,7 @@ export interface DetectedServo {
   label: string;
   pin: string;
   kind?: 'servo' | 'stepper' | 'dc-motor' | 'relay' | 'laser';
-  channels?: number;
+  channels?: number | string[];
 }
 
 export interface DetectedKeypad {
@@ -220,6 +223,8 @@ export type SensorKind =
   | 'acs712'
   | 'hx711'
   | 'rfid-rc522'
+  | 'adxl345'
+  | 'hmc5883l'
   | 'generic';
 
 export interface DetectedSensor {
@@ -326,6 +331,7 @@ export interface CustomCasingOverrides {
   heightMm?: number;
   depthMm?: number;
   wallMm?: number;
+  cornerRadiusMm?: number;
   engravedTitle?: string;
   extraPorts?: CasingPortOpening[];
 }

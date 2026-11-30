@@ -761,7 +761,7 @@ export function detectHardwareFromDiagram(
         label: pinHints[pin] || part.id,
         pin,
         isSlide: t.includes('slide'),
-        defaultLevel: part.level > 0 ? part.level : undefined,
+        defaultLevel: part.level && part.level > 0 ? part.level : undefined,
       });
       continue;
     }
@@ -843,7 +843,7 @@ export function detectHardwareFromDiagram(
       continue;
     }
 
-    if (t === 'bmp280' || t === 'bme280') {
+    if (t === 'bmp280' || t === 'bme280' || t === 'adxl345' || t === 'hmc5883l') {
       sensors.push({
         id: part.id,
         kind: t,
@@ -1352,9 +1352,11 @@ export function generateCasingLayout(
     custom.extraPorts.forEach((ep, idx) => {
       baseLayout.ports.push({
         id: `custom-port-${idx}`,
-        side: ep.side,
+        kind: 'vent',
+        edge: ep.edge ?? 'left',
         label: ep.label,
         offsetMm: Math.max(8, Math.min(widthMm - 14, ep.offsetMm)),
+        zMm: ep.zMm ?? 0,
         wMm: ep.wMm,
         hMm: ep.hMm,
       });
