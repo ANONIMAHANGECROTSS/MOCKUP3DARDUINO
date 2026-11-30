@@ -27,9 +27,12 @@ export interface WokwiPinSpec {
 export interface WokwiPartArtSpec {
   /** file under /assets/wokwi/ (no extension) */
   file: string;
-  /** physical size in mm (1 SVG unit) */
+  /** physical size in mm of the FULL art canvas (viewBox width/height) */
   wMm: number;
   hMm: number;
+  /** the actual product footprint within the art, if smaller (mm from art
+   *  left/top) — e.g. uno viewBox has 4mm of pin legs left of the board */
+  body?: { xMm: number; yMm: number; wMm: number; hMm: number };
   /** base height (thickness) of the part body in scene units */
   thickness: number;
   /** raised features above the art surface (knob dome, buzzer cap…) */
@@ -158,8 +161,9 @@ const lcdPins: WokwiPinSpec[] = (
 export const WOKWI_PART_ART: Record<string, WokwiPartArtSpec> = {
   'arduino-uno': {
     file: 'arduino-uno',
-    wMm: 68.6,
-    hMm: 53.4,
+    wMm: 72.58, // viewBox includes 4mm of pin legs left of the PCB
+    hMm: 53.34,
+    body: { xMm: 4, yMm: 0, wMm: 68.58, hMm: 53.34 }, // the real PCB outline
     thickness: 0.16,
     relief: 0.24,
     pins: unoPins,
@@ -175,8 +179,9 @@ export const WOKWI_PART_ART: Record<string, WokwiPartArtSpec> = {
   },
   pushbutton: {
     file: 'pushbutton',
-    wMm: 12,
+    wMm: 18, // viewBox -3 0 18 12: body 12x12 at x=0, legs stick out ±3
     hMm: 12,
+    body: { xMm: 3, yMm: 0, wMm: 12, hMm: 12 },
     thickness: 0.35,
     relief: 0.42,
     pins: btnPins,
@@ -185,7 +190,8 @@ export const WOKWI_PART_ART: Record<string, WokwiPartArtSpec> = {
   buzzer: {
     file: 'buzzer',
     wMm: 17,
-    hMm: 17,
+    hMm: 20, // 17mm can + 3.5mm solder legs below
+    body: { xMm: 0, yMm: 0, wMm: 17, hMm: 16.5 },
     thickness: 0.1,
     relief: 0.55,
     pins: buzzPins,
@@ -278,6 +284,8 @@ interface CachedArt {
 
 const artCache = new Map<string, CachedArt>();
 const inflight = new Map<string, Promise<CachedArt>>();
+/** decoded canvases per (file, w, h, recolor) — used to paint synchronously */
+const paintedCache = new Map<string, HTMLCanvasElement>();
 
 function loadSvgImage(url: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -327,10 +335,13 @@ async function loadRecolored(
 }
 
 /**
- * Create a CanvasTexture painted with the pure Wokwi art. The canvas is
- * filled with a neutral placeholder immediately (safe to add to the scene
- * right away); once the SVG decodes, it is painted onto the same canvas
- * and `onReady` fires so the caller can trigger a re-render.
+ * Create a CanvasTexture painted with the pure Wokwi art.
+ *
+ * Blink-free guarantee: the finished raster for (file, size, recolor) is
+ * cached, so any scene rebuild (casing change, power toggle, diagram edit)
+ * paints the real art SYNCHRONOUSLY before this function returns. Only the
+ * very first creation of a given art goes through the async decode path,
+ * and it paints as soon as decoding finishes (then triggers onReady).
  */
 export function createWokwiTexture(
   spec: WokwiPartArtSpec,
@@ -344,33 +355,57 @@ export function createWokwiTexture(
   const pxPerMm = opts?.pxPerMm ?? 12;
   const w = Math.max(8, Math.round(spec.wMm * pxPerMm));
   const h = Math.max(8, Math.round(spec.hMm * pxPerMm));
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = opts?.placeholder ?? '#1e293b';
-  ctx.fillRect(0, 0, w, h);
+  const cacheKey = `${spec.file}|${w}x${h}|${(opts?.recolor ?? '').toLowerCase()}`;
+
+  const paint = (img: HTMLImageElement, w2 = w, h2 = h): HTMLCanvasElement => {
+    let canvas = paintedCache.get(cacheKey) ?? null;
+    if (!canvas) {
+      canvas = document.createElement('canvas');
+      canvas.width = w2;
+      canvas.height = h2;
+      paintedCache.set(cacheKey, canvas);
+    }
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#0b0f16';
+    ctx.fillRect(0, 0, w2, h2);
+    ctx.drawImage(img, 0, 0, w2, h2);
+    return canvas;
+  };
+
+  let canvas: HTMLCanvasElement;
+  const cachedImg =
+    opts?.recolor
+      ? artCache.get(spec.file)?.variants.get(opts.recolor.toLowerCase())
+      : artCache.get(spec.file)?.img;
+
+  if (cachedImg) {
+    // synchronous path — no placeholder frame, no blink on rebuilds
+    canvas = paint(cachedImg);
+  } else {
+    // first time: neutral placeholder, real art paints in as soon as decoded
+    canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = opts?.placeholder ?? '#1e293b';
+    ctx.fillRect(0, 0, w, h);
+    const loader = opts?.recolor
+      ? loadRecolored(spec, opts.recolor)
+      : loadArt(spec).then((e) => e.img);
+    void loader
+      .then((img) => {
+        paint(img);
+        opts?.onReady?.();
+      })
+      .catch(() => {
+        /* keep placeholder on failure */
+      });
+  }
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
   tex.needsUpdate = true;
-
-  const paint = (img: HTMLImageElement) => {
-    ctx.fillStyle = '#0b0f16';
-    ctx.fillRect(0, 0, w, h);
-    ctx.drawImage(img, 0, 0, w, h);
-    tex.needsUpdate = true;
-    opts?.onReady?.();
-  };
-
-  const loader = opts?.recolor
-    ? loadRecolored(spec, opts.recolor)
-    : loadArt(spec).then((e) => e.img);
-  void loader.then(paint).catch(() => {
-    /* keep placeholder on failure */
-  });
-
   return tex;
 }
 

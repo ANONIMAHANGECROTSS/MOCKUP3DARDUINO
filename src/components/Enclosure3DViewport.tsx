@@ -569,7 +569,12 @@ export const Enclosure3DViewport: React.FC<Enclosure3DViewportProps> = ({
       roughness: 0.25,
       metalness: 0.88,
     });
-    disposables.push(shellMat, secondaryMat, accentMat, bezelMat, metalMat);
+    const blackPlasticMat = new THREE.MeshStandardMaterial({
+      color: '#111827',
+      roughness: 0.58,
+      metalness: 0.08,
+    });
+    disposables.push(shellMat, secondaryMat, accentMat, bezelMat, metalMat, blackPlasticMat);
 
     const bottomGroup = new THREE.Group();
     const internalsGroup = new THREE.Group();
@@ -595,6 +600,50 @@ export const Enclosure3DViewport: React.FC<Enclosure3DViewportProps> = ({
     });
 
     // === 2. CIRCZY-ACCURATE 3D INTERNALS (pure Wokwi art textures) ===
+    // Faceplate layout (computed ONCE, shared by internals + lid controls so
+    // the parts inside line up exactly with the controls outside):
+    //   screen window ↔ display module, button caps ↔ button modules,
+    //   buzzer grille ↔ piezo. Pure math — no geometry needed here.
+    const disp = hardware.displays[0];
+    const isVertical = profile.layoutMode === 'vertical';
+    const hasControlsRight =
+      Boolean(disp) &&
+      !isVertical &&
+      (hardware.buttons.length > 0 ||
+        hardware.keypads.length > 0 ||
+        hardware.potentiometers.length > 0);
+
+    const btnZoneCenterX = hasControlsRight ? W * 0.26 : 0;
+    const btnZoneCenterY = isVertical ? -H * 0.2 : disp ? H * 0.06 : 0.15;
+    const screenCenterX = hasControlsRight ? -W * 0.2 : 0;
+    const screenCenterY = isVertical ? H * 0.2 : H * 0.06;
+
+    const faceplateSlots = {
+      screen: disp
+        ? new THREE.Vector3(screenCenterX, screenCenterY, 0)
+        : undefined,
+      buttons: hardware.buttons.map((_, idx) => {
+        const cols = Math.min(3, hardware.buttons.length);
+        const col = idx % cols;
+        const row = Math.floor(idx / cols);
+        return new THREE.Vector3(
+          btnZoneCenterX + (col - (cols - 1) / 2) * 1.38,
+          btnZoneCenterY + (0.65 - row * 1.25),
+          0,
+        );
+      }),
+      buzzer: hardware.buzzers[0]
+        ? new THREE.Vector3(
+            hasControlsRight ? W * 0.26 : W * 0.36,
+            hasControlsRight ? -H * 0.3 : -H * 0.35,
+            0,
+          )
+        : undefined,
+      keypad: hardware.keypads[0]
+        ? new THREE.Vector3(btnZoneCenterX, btnZoneCenterY, 0)
+        : undefined,
+    };
+
     const pcbZ = -D * 0.5 + 0.34;
     const internalsResult = buildCirczyInternals3D({
       hardware,
@@ -606,6 +655,7 @@ export const Enclosure3DViewport: React.FC<Enclosure3DViewportProps> = ({
       disposables,
       metalMat,
       bezelMat,
+      faceplateSlots,
       onArtReady: () => {
         needsRender = true;
       },
@@ -659,14 +709,15 @@ export const Enclosure3DViewport: React.FC<Enclosure3DViewportProps> = ({
     const applyCinematicFrame = (
       state: ReturnType<CinematicDirector['update']>,
     ) => {
-      // Lid follows the director (exploded opening). The lid travels FAR up
-      // and slightly back so it leaves the frame instead of hovering over
-      // the internals; single eased path = smooth, no blinking.
+      // Lid follows the director (exploded opening). The lift is PURELY
+      // VERTICAL (no tilt, no lateral shift): with a tilted lid, the
+      // faceplate controls project away from the internal parts under them
+      // at any off-axis camera — that parallax made the inside look
+      // misaligned with the outside even when the X/Y matched exactly.
       const lidT = state.lidRatio;
-      currentLidZ = lidT * 10.5;
-      const r = lidT;
-      topLidGroup.position.set(0, r * 7.4, currentLidZ);
-      topLidGroup.rotation.x = -r * 0.5;
+      currentLidZ = lidT * 11.0;
+      topLidGroup.position.set(0, 0, currentLidZ);
+      topLidGroup.rotation.x = 0;
       // Fade shell so internals are visible during the tour
       shellMat.transparent = lidT > 0.01;
       shellMat.opacity = lidT > 0.01 ? 0.4 : 1;
@@ -831,20 +882,36 @@ export const Enclosure3DViewport: React.FC<Enclosure3DViewportProps> = ({
         const yPos = Math.max(-H * 0.38, Math.min(H * 0.38, port.offsetMm * S));
         const pw = port.wMm * S;
         const ph = port.hMm * S;
-        const cutoutGeo = new THREE.BoxGeometry(0.55, pw, ph);
-        const portFrame = new THREE.Mesh(cutoutGeo, bezelMat);
-        portFrame.position.set(-W / 2 + 0.08, yPos, pcbZ + 0.32);
-        bottomGroup.add(portFrame);
-        disposables.push(cutoutGeo);
+        // Recessed pocket: dark cavity sunk INTO the wall, then a raised
+        // bezel lip around the opening (reads as a molded cutout, not a
+        // block glued to the side).
+        const cavityGeo = new THREE.BoxGeometry(0.3, pw + 0.1, ph + 0.1);
+        const cavityMat = new THREE.MeshStandardMaterial({
+          color: '#05070b', roughness: 0.85,
+        });
+        const cavity = new THREE.Mesh(cavityGeo, cavityMat);
+        cavity.position.set(-W / 2 + 0.16, yPos, pcbZ + 0.32);
+        bottomGroup.add(cavity);
+        disposables.push(cavityGeo, cavityMat);
 
-        const metalLipGeo = new THREE.BoxGeometry(0.75, pw * 0.86, ph * 0.82);
-        const lipMesh = new THREE.Mesh(
-          metalLipGeo,
-          port.kind === 'dc-jack' ? bezelMat : metalMat,
+        const lipGeo = new THREE.BoxGeometry(0.22, pw + 0.26, ph + 0.26);
+        const lipMat = new THREE.MeshStandardMaterial({
+          color: profile.bezelColor, roughness: 0.45, metalness: 0.15,
+        });
+        const lip = new THREE.Mesh(lipGeo, lipMat);
+        lip.position.set(-W / 2 + 0.06, yPos, pcbZ + 0.32);
+        bottomGroup.add(lip);
+        disposables.push(lipGeo, lipMat);
+
+        // connector shell inside the pocket (USB-B / barrel silhouette)
+        const connGeo = new THREE.BoxGeometry(0.5, pw * 0.8, ph * 0.8);
+        const conn = new THREE.Mesh(
+          connGeo,
+          port.kind === 'dc-jack' ? blackPlasticMat : metalMat,
         );
-        lipMesh.position.set(-W / 2 + 0.3, yPos, pcbZ + 0.32);
-        internalsGroup.add(lipMesh);
-        disposables.push(metalLipGeo);
+        conn.position.set(-W / 2 + 0.1, yPos, pcbZ + 0.32);
+        internalsGroup.add(conn);
+        disposables.push(connGeo);
       } else if (port.edge === 'top' && port.kind === 'ultrasonic') {
         const xCenter = -W * 0.15 + port.offsetMm * S;
         const barrelGeo = new THREE.CylinderGeometry(0.76, 0.76, 1.35, 22);
@@ -890,14 +957,20 @@ export const Enclosure3DViewport: React.FC<Enclosure3DViewportProps> = ({
     });
 
     // === 4. CORNER SCREWS, MODEL BADGE & POWER LED ===
-    const screwGeo = new THREE.CylinderGeometry(0.15, 0.15, 0.14, 6);
+    // Real countersunk Phillips screws: conical head sinking into the lid,
+    // a cruz slot cut via geometry (two thin boxes), brushed-steel material.
     const screwMat = new THREE.MeshStandardMaterial({
       color: profile.screwColor,
-      roughness: 0.3,
-      metalness: 0.85,
+      roughness: 0.28,
+      metalness: 0.9,
     });
-    const screwsInst = new THREE.InstancedMesh(screwGeo, screwMat, 4);
-    const dummy = new THREE.Object3D();
+    const screwHeadGeo = new THREE.CylinderGeometry(0.16, 0.085, 0.1, 20); // cone
+    const screwSlotGeo = new THREE.BoxGeometry(0.2, 0.028, 0.11);
+    const slotMat = new THREE.MeshStandardMaterial({
+      color: '#0b0e14',
+      roughness: 0.6,
+      metalness: 0.4,
+    });
     const isCircle = profile.geometryKind === 'circular-gauge';
     const insetX = isCircle ? W * 0.28 : W / 2 - 0.56;
     const insetY = isCircle ? H * 0.28 : H / 2 - 0.56;
@@ -906,14 +979,20 @@ export const Enclosure3DViewport: React.FC<Enclosure3DViewportProps> = ({
       [insetX, insetY],
       [-insetX, -insetY],
       [insetX, -insetY],
-    ].forEach(([sx, sy], idx) => {
-      dummy.position.set(sx, sy, faceZ + 0.02);
-      dummy.rotation.set(Math.PI / 2, 0, 0);
-      dummy.updateMatrix();
-      screwsInst.setMatrixAt(idx, dummy.matrix);
+    ].forEach(([sx, sy]) => {
+      const head = new THREE.Mesh(screwHeadGeo, screwMat);
+      head.rotation.x = Math.PI / 2;
+      head.position.set(sx, sy, faceZ + 0.0);
+      topLidGroup.add(head);
+      const slotA = new THREE.Mesh(screwSlotGeo, slotMat);
+      slotA.position.set(sx, sy, faceZ + 0.035);
+      topLidGroup.add(slotA);
+      const slotB = new THREE.Mesh(screwSlotGeo, slotMat);
+      slotB.rotation.z = Math.PI / 2;
+      slotB.position.set(sx, sy, faceZ + 0.035);
+      topLidGroup.add(slotB);
     });
-    topLidGroup.add(screwsInst);
-    disposables.push(screwGeo, screwMat);
+    disposables.push(screwHeadGeo, screwSlotGeo, screwMat, slotMat);
 
     const boardSpec = getBoardPhysicalSpec(hardware.boardFamily, hardware.boardType);
     const badgeColor =
@@ -946,14 +1025,8 @@ export const Enclosure3DViewport: React.FC<Enclosure3DViewportProps> = ({
     disposables.push(pwrLedGeo, pwrLedMat);
 
     // === 5. DISPLAY WINDOW (ONLY WHEN CIRCUIT ACTUALLY HAS A DISPLAY!) OR HEADLESS FACEPLATE ===
-    const disp = hardware.displays[0];
-    const isVertical = profile.layoutMode === 'vertical';
-    const hasControlsRight =
-      Boolean(disp) &&
-      !isVertical &&
-      (hardware.buttons.length > 0 ||
-        hardware.keypads.length > 0 ||
-        hardware.potentiometers.length > 0);
+    // (disp / isVertical / hasControlsRight / screen & button zone centers
+    // are computed once above and shared with the internals builder)
 
     let screenCanvas: HTMLCanvasElement | null = null;
     let screenCtx: CanvasRenderingContext2D | null = null;
@@ -1000,6 +1073,8 @@ export const Enclosure3DViewport: React.FC<Enclosure3DViewportProps> = ({
       screenTex = new THREE.CanvasTexture(screenCanvas);
       screenTex.colorSpace = THREE.SRGBColorSpace;
       screenTex.anisotropy = isSoftwareGl ? 1 : 4;
+      // crisp OLED pixel structure (nearest-neighbour like a real panel)
+      screenTex.magFilter = THREE.NearestFilter;
       const screenGeo = new THREE.PlaneGeometry(screenW, screenH);
       const screenMat = new THREE.MeshBasicMaterial({ map: screenTex });
       const screenMesh = new THREE.Mesh(screenGeo, screenMat);
@@ -1055,23 +1130,24 @@ export const Enclosure3DViewport: React.FC<Enclosure3DViewportProps> = ({
     const switchMeshes = new Map<string, { knob: THREE.Mesh; baseX: number }>();
     let speakerDotsMat: THREE.MeshStandardMaterial | null = null;
 
-    const btnZoneCenterX = hasControlsRight ? W * 0.26 : 0;
-    const btnZoneCenterY = isVertical ? -H * 0.2 : disp ? H * 0.06 : 0.15;
-
     hardware.buttons.forEach((btn, idx) => {
+      // bx/by reuse the shared faceplate layout → the external cap sits
+      // exactly above the internal pushbutton module
       const cols = Math.min(3, hardware.buttons.length);
       const col = idx % cols;
       const row = Math.floor(idx / cols);
       const bx = btnZoneCenterX + (col - (cols - 1) / 2) * 1.38;
       const by = btnZoneCenterY + (0.65 - row * 1.25);
 
-      const collarGeo = new THREE.CylinderGeometry(0.46, 0.5, 0.14, 20);
+      // Recessed collar (bezel pocket the cap sits in)
+      const collarGeo = new THREE.CylinderGeometry(0.5, 0.5, 0.1, 24);
       const collar = new THREE.Mesh(collarGeo, bezelMat);
       collar.rotation.x = Math.PI / 2;
-      collar.position.set(bx, by, faceZ + 0.02);
+      collar.position.set(bx, by, faceZ + 0.01);
       topLidGroup.add(collar);
       disposables.push(collarGeo);
 
+      // Cap: dished top (cone frustum, narrow side up) + stem below
       const isAccent = btn.role === 'power' || btn.role === 'ok';
       const capColor = isAccent ? profile.accentColor : profile.buttonColor;
       const capMat = new THREE.MeshStandardMaterial({
@@ -1079,16 +1155,20 @@ export const Enclosure3DViewport: React.FC<Enclosure3DViewportProps> = ({
         roughness: 0.35,
         metalness: 0.08,
       });
-      const capGeo =
-        btn.role === 'power' || btn.role === 'back'
-          ? new THREE.CylinderGeometry(0.36, 0.39, 0.28, 18)
-          : new THREE.CylinderGeometry(0.39, 0.42, 0.3, 20);
+      const capGeo = new THREE.CylinderGeometry(0.3, 0.4, 0.26, 22);
       const capMesh = new THREE.Mesh(capGeo, capMat);
       capMesh.rotation.x = Math.PI / 2;
-      const restZ = faceZ + 0.18;
+      const restZ = faceZ + 0.17;
       capMesh.position.set(bx, by, restZ);
       topLidGroup.add(capMesh);
       disposables.push(capMat, capGeo);
+      // Stem connecting cap to the internal switch below
+      const stemGeo = new THREE.CylinderGeometry(0.12, 0.12, 0.4, 10);
+      const stem = new THREE.Mesh(stemGeo, blackPlasticMat);
+      stem.rotation.x = Math.PI / 2;
+      stem.position.set(bx, by, faceZ - 0.14);
+      topLidGroup.add(stem);
+      disposables.push(stemGeo);
 
       const lblTex = createTextLabelTexture(
         btn.shortLabel,
@@ -1241,22 +1321,31 @@ export const Enclosure3DViewport: React.FC<Enclosure3DViewportProps> = ({
     });
 
     if (hardware.buzzers.length > 0) {
-      const gx = W * 0.36;
-      const gy = -H * 0.35;
+      // grille center = the shared buzzer slot → the piezo inside sits
+      // exactly under these holes
+      const gx = faceplateSlots.buzzer!.x;
+      const gy = faceplateSlots.buzzer!.y;
       speakerDotsMat = new THREE.MeshStandardMaterial({
         color: '#0f172a',
         emissive: profile.accentColor,
         emissiveIntensity: 0,
         roughness: 0.6,
       });
-      const dotGeo = new THREE.CylinderGeometry(0.065, 0.065, 0.08, 10);
-      disposables.push(speakerDotsMat, dotGeo);
+      // Countersunk dimples: dark cone + thin ring, reads as molded
+      // perforation depth rather than a flat sticker.
+      const dotGeo = new THREE.CylinderGeometry(0.085, 0.05, 0.09, 12);
+      const ringGeo = new THREE.TorusGeometry(0.085, 0.016, 8, 18);
+      disposables.push(speakerDotsMat, dotGeo, ringGeo);
       for (let r = 0; r < 3; r++) {
         for (let c = 0; c < 4; c++) {
+          const px = gx + (c - 1.5) * 0.24;
+          const py = gy + (r - 1) * 0.24;
           const dot = new THREE.Mesh(dotGeo, speakerDotsMat);
           dot.rotation.x = Math.PI / 2;
-          dot.position.set(gx + (c - 1.5) * 0.22, gy + (r - 1) * 0.22, faceZ + 0.03);
-          topLidGroup.add(dot);
+          dot.position.set(px, py, faceZ + 0.025);
+          const ring = new THREE.Mesh(ringGeo, bezelMat);
+          ring.position.set(px, py, faceZ + 0.055);
+          topLidGroup.add(dot, ring);
         }
       }
     }
@@ -1455,19 +1544,19 @@ export const Enclosure3DViewport: React.FC<Enclosure3DViewportProps> = ({
       // opacity and the camera — the explode/opacity dampers below would fight
       // it every frame (that was the blinking lid). Skip them entirely.
       if (!director.isRunning) {
+        // Pure vertical lift (no tilt): keeps faceplate controls projected
+        // exactly over the internal parts at any camera angle.
         const targetLidRatio = st.explodeRatio;
         const targetLidZ = targetLidRatio * 4.4;
         if (Math.abs(currentLidZ - targetLidZ) > 0.002) {
           currentLidZ = THREE.MathUtils.damp(currentLidZ, targetLidZ, 10, dt);
-          const r = currentLidZ / 4.4;
-          topLidGroup.position.set(0, r * 3.1, currentLidZ);
-          topLidGroup.rotation.x = -r * 0.22;
+          topLidGroup.position.set(0, 0, currentLidZ);
+          topLidGroup.rotation.x = 0;
           needsRender = true;
         } else if (currentLidZ !== targetLidZ) {
           currentLidZ = targetLidZ;
-          const r = currentLidZ / 4.4;
-          topLidGroup.position.set(0, r * 3.1, currentLidZ);
-          topLidGroup.rotation.x = -r * 0.22;
+          topLidGroup.position.set(0, 0, currentLidZ);
+          topLidGroup.rotation.x = 0;
           needsRender = true;
         }
 
@@ -1475,7 +1564,7 @@ export const Enclosure3DViewport: React.FC<Enclosure3DViewportProps> = ({
           st.xrayMode
             ? 0.22
             : st.explodeRatio > 0.35
-              ? 0.55
+              ? 0.25
               : profile.isTranslucent
                 ? profile.opacity
                 : 1;

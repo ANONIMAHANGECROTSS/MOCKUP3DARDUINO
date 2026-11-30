@@ -1102,6 +1102,9 @@ const ESP8266_D_TO_GPIO: Record<string, string> = {
   D8: '15',
 };
 
+/** One AudioContext for the whole app, unlocked once by a user gesture. */
+let sharedAudioCtx: AudioContext | null = null;
+
 export class VirtualArduinoRuntime {
   private pinModes = new Map<string, number>();
   private digitalValues = new Map<string, number>();
@@ -1120,7 +1123,11 @@ export class VirtualArduinoRuntime {
   private abortController = new AbortController();
   private loopTickCounter = 0;
 
-  // Audio synthesis
+  // Audio synthesis — the AudioContext is a module-level singleton shared by
+  // every runtime instance. A fresh context per runtime meant the browser's
+  // autoplay policy suspended each new one (no user gesture had unlocked
+  // IT), silently killing the buzzer sound. Sharing one context keeps the
+  // unlock valid across re-runs of the simulation.
   private audioCtx: AudioContext | null = null;
   private oscillator: OscillatorNode | null = null;
   private gainNode: GainNode | null = null;
@@ -1182,6 +1189,11 @@ export class VirtualArduinoRuntime {
       () => [0, 0, 0] as [number, number, number],
     );
     this.keypad = new VirtualKeypad();
+    // Attach to the already-unlocked shared AudioContext when it exists so a
+    // simulation re-run keeps buzzer audio without needing a new gesture.
+    if (sharedAudioCtx) {
+      this.audioCtx = sharedAudioCtx;
+    }
   }
 
   public setMuted(muted: boolean): void {
@@ -1197,12 +1209,18 @@ export class VirtualArduinoRuntime {
       window.AudioContext ||
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
-    if (!this.audioCtx) {
-      this.audioCtx = new AudioCtx();
+    if (!sharedAudioCtx) {
+      try {
+        sharedAudioCtx = new AudioCtx();
+      } catch {
+        return; // headless / no audio support
+      }
     }
-    if (this.audioCtx.state === 'suspended') {
-      void this.audioCtx.resume().catch(() => {});
+    if (sharedAudioCtx.state === 'suspended') {
+      void sharedAudioCtx.resume().catch(() => {});
     }
+    // (re)attach this runtime to the shared context
+    this.audioCtx = sharedAudioCtx;
   }
 
   public abort(): void {
