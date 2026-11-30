@@ -1,6 +1,13 @@
 import * as THREE from 'three';
 import type { BoardFamily, DetectedHardware } from '../../types/hardware';
 import { getBoardPhysicalSpec } from '../../engine/casingCatalog';
+import {
+  WOKWI_PART_ART,
+  createWokwiTexture,
+  matchWokwiPin,
+  pinToWorld,
+  type WokwiPartArtSpec,
+} from './wokwiArt';
 
 export interface BuildCirczyInternalsParams {
   hardware: DetectedHardware;
@@ -12,6 +19,7 @@ export interface BuildCirczyInternalsParams {
   disposables: Array<{ dispose: () => void }>;
   metalMat: THREE.MeshStandardMaterial;
   bezelMat: THREE.MeshStandardMaterial;
+  onArtReady?: () => void;
 }
 
 /** Extra metadata exposed for the cinematic tour (functional parts only). */
@@ -30,16 +38,8 @@ export interface BuildCirczyInternalsResult {
 }
 
 const RESISTOR_DIGIT_COLORS = [
-  '#111827', // 0 Black
-  '#78350f', // 1 Brown
-  '#dc2626', // 2 Red
-  '#f97316', // 3 Orange
-  '#eab308', // 4 Yellow
-  '#16a34a', // 5 Green
-  '#2563eb', // 6 Blue
-  '#9333ea', // 7 Violet
-  '#64748b', // 8 Grey
-  '#f8fafc', // 9 White
+  '#111827', '#78350f', '#dc2626', '#f97316', '#eab308',
+  '#16a34a', '#2563eb', '#9333ea', '#64748b', '#f8fafc',
 ];
 
 function decodeResistorBands(rawVal: string): [string, string, string, string] {
@@ -57,179 +57,48 @@ function decodeResistorBands(rawVal: string): [string, string, string, string] {
     RESISTOR_DIGIT_COLORS[d1] ?? '#dc2626',
     RESISTOR_DIGIT_COLORS[d2] ?? '#dc2626',
     RESISTOR_DIGIT_COLORS[mult] ?? '#78350f',
-    '#d97706', // Gold 5%
+    '#d97706',
   ];
 }
 
-/**
- * Realistic silkscreen texture modeled after the Circzy/Wokwi board art:
- * fiberglass substrate, copper pour, white legend, pin-1 dot, via field,
- * and board-family-specific labeling (Uno "MADE IN ITALY", ESP32 FCC text …).
- */
-function createBoardSilkscreenTexture(
-  family: BoardFamily,
-  boardType: string,
-  boardLabel: string,
-  pcbColor: string,
-): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 640;
-  canvas.height = 400;
-  const ctx = canvas.getContext('2d')!;
+/* ------------------------------------------------------------------ */
+/* Diagram type → Wokwi art spec mapping                              */
+/* ------------------------------------------------------------------ */
 
-  // Fiberglass substrate with subtle weave
-  ctx.fillStyle = pcbColor;
-  ctx.fillRect(0, 0, 640, 400);
-  ctx.globalAlpha = 0.05;
-  for (let i = 0; i < 640; i += 4) {
-    ctx.fillStyle = i % 8 === 0 ? '#ffffff' : '#000000';
-    ctx.fillRect(i, 0, 2, 400);
+function artSpecForType(t: string): { spec: WokwiPartArtSpec; kind: string } | null {
+  // NOTE: order matters — 'ssd1306' contains 'd1', so display checks must run
+  // before the MCU catch-all that matches 'd1' boards.
+  if (t.includes('ssd1306') || t.includes('sh1106') || t.includes('oled')) {
+    return { spec: WOKWI_PART_ART['ssd1306'], kind: 'display' };
   }
-  for (let i = 0; i < 400; i += 4) {
-    ctx.fillStyle = i % 8 === 0 ? '#ffffff' : '#000000';
-    ctx.fillRect(0, i, 640, 2);
+  if (t.includes('lcd1602') || (t.includes('lcd') && !t.includes('2004'))) {
+    return { spec: WOKWI_PART_ART['lcd1602'], kind: 'display' };
   }
-  ctx.globalAlpha = 1;
-
-  // Copper pour traces (realistic routed traces, not random scribbles)
-  ctx.strokeStyle = 'rgba(218,165,32,0.13)';
-  ctx.lineWidth = 3;
-  for (let i = 0; i < 11; i++) {
-    ctx.beginPath();
-    ctx.moveTo(70 + i * 48, 60);
-    ctx.bezierCurveTo(110 + i * 40, 150, 90 + i * 46, 250, 150 + i * 38, 350);
-    ctx.stroke();
+  if (t.includes('pushbutton') || t === 'button') {
+    return { spec: WOKWI_PART_ART['pushbutton'], kind: 'button' };
   }
-  // Via field
-  ctx.fillStyle = 'rgba(218,165,32,0.30)';
-  for (let i = 0; i < 7; i++) {
-    for (let j = 0; j < 4; j++) {
-      ctx.beginPath();
-      ctx.arc(430 + (i % 4) * 14, 60 + j * 12 + Math.floor(i / 4) * 90, 2.4, 0, Math.PI * 2);
-      ctx.fill();
-    }
+  if (t.includes('buzzer')) return { spec: WOKWI_PART_ART['buzzer'], kind: 'buzzer' };
+  if (t === 'dht22' || t === 'dht11') return { spec: WOKWI_PART_ART['dht22'], kind: 'sensor' };
+  if (t === 'hc-sr04') return { spec: WOKWI_PART_ART['hc-sr04'], kind: 'sensor' };
+  if (t.includes('keypad')) return { spec: WOKWI_PART_ART['membrane-keypad'], kind: 'keypad' };
+  if (t === 'ds1307') return { spec: WOKWI_PART_ART['ds1307'], kind: 'module' };
+  if (t.includes('mpu')) return { spec: WOKWI_PART_ART['mpu6050'], kind: 'module' };
+  if (t === 'potentiometer' || t.includes('pot')) {
+    return { spec: WOKWI_PART_ART['potentiometer'], kind: 'pot' };
   }
-
-  // Silkscreen outline + keepout
-  ctx.strokeStyle = 'rgba(248,250,252,0.65)';
-  ctx.lineWidth = 2.5;
-  ctx.strokeRect(12, 12, 616, 376);
-
-  // Mounting holes: plated ring + dark drill
-  [[36, 36], [604, 36], [36, 364], [604, 364]].forEach(([mx, my]) => {
-    const g = ctx.createRadialGradient(mx, my, 2, mx, my, 13);
-    g.addColorStop(0, '#090d14');
-    g.addColorStop(0.55, '#d4af37');
-    g.addColorStop(1, 'rgba(212,175,55,0)');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(mx, my, 13, 0, Math.PI * 2);
-    ctx.fill();
-  });
-
-  // Pin headers legend
-  ctx.fillStyle = 'rgba(248,250,252,0.94)';
-  ctx.font = 'bold 13px "JetBrains Mono", monospace';
-  ctx.textAlign = 'center';
-
-  const topPins =
-    family === 'esp32'
-      ? ['3V3', 'EN', '36', '39', '34', '35', '32', '33', '25', '26', '27', '14', '12', 'GND']
-      : family === 'esp8266'
-        ? ['D0', 'D1', 'D2', 'D3', 'D4', '3V3', 'GND', 'D5', 'D6', 'D7', 'D8', 'RX', 'TX', 'GND']
-        : family === 'bluepill'
-          ? ['PB12', 'PB13', 'PB14', 'PB15', 'PA8', 'PA9', 'PA10', 'PA11', 'PA12', 'PA15', 'PB3', 'PB4', 'PB5', 'PB6']
-          : family === 'rpipico'
-            ? ['GP0', 'GP1', 'GND', 'GP2', 'GP3', 'GP4', 'GP5', 'GND', 'GP6', 'GP7', 'GP8', 'GP9', 'GP10', 'GP11']
-            : ['SCL', 'SDA', 'AREF', 'GND', '13', '12', '11', '10', '9', '8', '7', '6', '5', '4'];
-
-  const botPins =
-    family === 'esp32'
-      ? ['VIN', 'GND', '13', '15', '2', '4', '16', '17', '5', '18', '19', '21', 'RX0', '22']
-      : family === 'esp8266'
-        ? ['A0', 'RSV', 'SD3', 'SD2', 'SD1', 'CMD', 'SD0', 'CLK', 'GND', '3V3', 'EN', 'RST', 'GND', 'VIN']
-        : family === 'bluepill'
-          ? ['VBAT', 'PC13', 'PC14', 'PC15', 'PA0', 'PA1', 'PA2', 'PA3', 'PA4', 'PA5', 'PA6', 'PA7', 'PB0', 'PB1']
-          : family === 'rpipico'
-            ? ['VBUS', 'VSYS', 'GND', '3V3', 'ADC', 'GP28', 'GND', 'GP27', 'GP26', 'RUN', 'GP22', 'GP21', 'GP20', 'GP16']
-            : ['IOREF', 'RST', '3.3V', '5V', 'GND', 'VIN', 'A0', 'A1', 'A2', 'A3', 'A4', 'A5', 'TX', 'RX'];
-
-  topPins.forEach((lbl, idx) => ctx.fillText(lbl, 100 + idx * 32, 46));
-  botPins.forEach((lbl, idx) => ctx.fillText(lbl, 100 + idx * 32, 372));
-
-  // Family branding
-  ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 30px "Space Grotesk", sans-serif';
-  ctx.textAlign = 'center';
-  const title = boardType.toLowerCase().includes('d1')
-    ? boardType.toUpperCase()
-    : boardLabel.toUpperCase();
-  ctx.fillText(title, 320, 168);
-  ctx.font = 'bold 12px "JetBrains Mono", monospace';
-  ctx.fillStyle = 'rgba(255,255,255,0.72)';
-  const tagline =
-    family === 'esp32'
-      ? 'ESP32-D0WDQ6 · 240MHz · WIFI+BT'
-      : family === 'esp8266'
-        ? 'ESP-12F · 80MHz · 802.11n'
-        : family === 'bluepill'
-          ? 'STM32F103C8T6 · 72MHz · CORTEX-M3'
-          : family === 'rpipico'
-            ? 'RP2040 · 133MHz · DUAL-CORE'
-            : 'ATMEGA328P-PU · 16MHz · DIP-28';
-  ctx.fillText(tagline, 320, 198);
-  ctx.fillStyle = 'rgba(255,255,255,0.5)';
-  ctx.font = '10px "JetBrains Mono", monospace';
-  ctx.fillText('CIRCZY COMPATIBLE ENGINE', 320, 220);
-  // Pin-1 marker
-  ctx.beginPath();
-  ctx.arc(80, 80, 5, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(255,255,255,0.85)';
-  ctx.fill();
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  tex.needsUpdate = true;
-  return tex;
+  if (t === 'servo') return { spec: WOKWI_PART_ART['servo'], kind: 'actuator' };
+  if (t === 'led') return { spec: WOKWI_PART_ART['led'], kind: 'led' };
+  if (t === 'rgb-led') return { spec: WOKWI_PART_ART['led'], kind: 'led' };
+  if (t.includes('arduino') || t.includes('esp') || t.includes('nodemcu') ||
+      t.includes('pico') || t.includes('bluepill') || t.includes('d1')) {
+    return { spec: WOKWI_PART_ART['arduino-uno'], kind: 'mcu' };
+  }
+  return null;
 }
 
-function createBreadboardTexture(): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 320;
-  const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#f3f4f6';
-  ctx.fillRect(0, 0, 512, 320);
-
-  ctx.fillStyle = '#ef4444';
-  ctx.fillRect(16, 14, 480, 4);
-  ctx.fillRect(16, 266, 480, 4);
-  ctx.fillStyle = '#3b82f6';
-  ctx.fillRect(16, 48, 480, 4);
-  ctx.fillRect(16, 302, 480, 4);
-
-  ctx.fillStyle = '#cbd5e1';
-  ctx.fillRect(12, 150, 488, 20);
-
-  ctx.fillStyle = '#1e293b';
-  for (let c = 0; c < 30; c++) {
-    const x = 22 + c * 16;
-    ctx.fillRect(x, 24, 5, 5);
-    ctx.fillRect(x, 38, 5, 5);
-    for (let r = 0; r < 5; r++) {
-      ctx.fillRect(x, 66 + r * 15, 5, 5);
-      ctx.fillRect(x, 182 + r * 15, 5, 5);
-    }
-    ctx.fillRect(x, 276, 5, 5);
-    ctx.fillRect(x, 290, 5, 5);
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
-}
+/* ------------------------------------------------------------------ */
+/* Main builder                                                       */
+/* ------------------------------------------------------------------ */
 
 export function buildCirczyInternals3D({
   hardware,
@@ -241,15 +110,11 @@ export function buildCirczyInternals3D({
   disposables,
   metalMat,
   bezelMat,
+  onArtReady,
 }: BuildCirczyInternalsParams): BuildCirczyInternalsResult {
-  const S = 0.1;
+  const S = 0.1; // 1 mm = 0.1 scene units
   const boardSpec = getBoardPhysicalSpec(hardware.boardFamily, hardware.boardType);
-  const pcbW = Math.min(W - 1.0, boardSpec.pcbW * S);
-  const pcbH = Math.min(H - 0.9, boardSpec.pcbH * S);
-  const pcbOffsetX = -W * 0.5 + wall + pcbW * 0.5 + 0.12;
-  const pcbOffsetY = 0;
 
-  /** Functional parts collected for the cinematic tour. */
   const cinematicParts: InternalsPartInfo[] = [];
   const registerCinematicPart = (
     partId: string,
@@ -258,341 +123,111 @@ export function buildCirczyInternals3D({
     color: string,
     center: THREE.Vector3,
     radius: number,
-    fact?: string,
   ) => {
     cinematicParts.push({
-      partId,
-      label,
-      description: fact ? `${description} ${fact}` : description,
-      color,
+      partId, label, description, color,
       center: center.clone(),
       radius,
     });
   };
 
-  const goldMat = new THREE.MeshStandardMaterial({
-    color: '#eab308',
-    roughness: 0.28,
-    metalness: 0.88,
-  });
-  const blackPlasticMat = new THREE.MeshStandardMaterial({
-    color: '#111827',
-    roughness: 0.58,
-    metalness: 0.08,
-  });
-  const chipMat = new THREE.MeshStandardMaterial({
-    color: '#1a1a1d',
-    roughness: 0.35,
-    metalness: 0.25,
-  });
-  disposables.push(goldMat, blackPlasticMat, chipMat);
+  const goldMat = new THREE.MeshStandardMaterial({ color: '#eab308', roughness: 0.28, metalness: 0.88 });
+  const blackPlasticMat = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.58, metalness: 0.08 });
+  disposables.push(goldMat, blackPlasticMat);
 
-  // === 1. DETAILED CIRCZY MCU BOARD ===
-  const pcbTex = createBoardSilkscreenTexture(
-    hardware.boardFamily,
-    hardware.boardType,
-    boardSpec.label,
-    boardSpec.pcbColor,
-  );
-  const pcbTopMat = new THREE.MeshStandardMaterial({
-    map: pcbTex,
-    roughness: 0.42,
-    metalness: 0.16,
-  });
-  const pcbSideMat = new THREE.MeshStandardMaterial({
-    color: boardSpec.pcbColor,
-    roughness: 0.5,
-  });
-  const pcbGeo = new THREE.BoxGeometry(pcbW, pcbH, 0.16);
-  const pcbMesh = new THREE.Mesh(pcbGeo, [
-    pcbSideMat,
-    pcbSideMat,
-    pcbSideMat,
-    pcbSideMat,
-    pcbTopMat,
-    pcbSideMat,
-  ]);
-  pcbMesh.position.set(pcbOffsetX, pcbOffsetY, pcbZ);
-  internalsGroup.add(pcbMesh);
-  disposables.push(pcbTex, pcbTopMat, pcbSideMat, pcbGeo);
-
-  // Pin coordinate map for accurate wire routing
+  /** world-space pin endpoints: `${partId}:${PIN}` */
   const pinWorldMap = new Map<string, THREE.Vector3>();
   const mcuId = hardware.boardPart?.id ?? 'uno';
 
-  // Pin Header Rows (Top & Bottom) + gold pin tips
-  const hdrCount = 14;
-  const hdrSpan = pcbW * 0.72;
-  const hdrBodyGeo = new THREE.BoxGeometry(hdrSpan, 0.24, 0.28);
-  const hdrTop = new THREE.Mesh(hdrBodyGeo, blackPlasticMat);
-  hdrTop.position.set(pcbOffsetX + 0.15, pcbOffsetY + pcbH * 0.41, pcbZ + 0.2);
-  const hdrBot = new THREE.Mesh(hdrBodyGeo, blackPlasticMat);
-  hdrBot.position.set(pcbOffsetX + 0.15, pcbOffsetY - pcbH * 0.41, pcbZ + 0.2);
-  internalsGroup.add(hdrTop, hdrBot);
-  disposables.push(hdrBodyGeo);
-
-  const pinTipGeo = new THREE.CylinderGeometry(0.032, 0.032, 0.22, 6);
-  const pinInst = new THREE.InstancedMesh(pinTipGeo, goldMat, hdrCount * 2);
-  const dummy = new THREE.Object3D();
-  for (let i = 0; i < hdrCount; i++) {
-    const px = pcbOffsetX + 0.15 - hdrSpan / 2 + ((i + 0.5) / hdrCount) * hdrSpan;
-    dummy.position.set(px, pcbOffsetY + pcbH * 0.41, pcbZ + 0.34);
-    dummy.rotation.set(Math.PI / 2, 0, 0);
-    dummy.updateMatrix();
-    pinInst.setMatrixAt(i * 2, dummy.matrix);
-    dummy.position.set(px, pcbOffsetY - pcbH * 0.41, pcbZ + 0.34);
-    dummy.updateMatrix();
-    pinInst.setMatrixAt(i * 2 + 1, dummy.matrix);
-  }
-  internalsGroup.add(pinInst);
-  disposables.push(pinTipGeo);
-
-  const registerMcuPin = (names: string[], idx: number, isTop: boolean) => {
-    const px = pcbOffsetX + 0.15 - hdrSpan / 2 + ((idx + 0.5) / hdrCount) * hdrSpan;
-    const py = pcbOffsetY + (isTop ? pcbH * 0.41 : -pcbH * 0.41);
-    const vec = new THREE.Vector3(px, py, pcbZ + 0.38);
-    names.forEach((n) => pinWorldMap.set(`${mcuId}:${n.toUpperCase()}`, vec));
+  const partBox = (
+    w: number, h: number, d: number,
+    topTex: THREE.CanvasTexture,
+    sideColor: string,
+  ): THREE.Mesh => {
+    const side = new THREE.MeshStandardMaterial({ color: sideColor, roughness: 0.55 });
+    const top = new THREE.MeshStandardMaterial({
+      map: topTex, roughness: 0.38, metalness: 0.12,
+    });
+    disposables.push(side, top);
+    const geo = new THREE.BoxGeometry(w, h, d);
+    disposables.push(geo);
+    return new THREE.Mesh(geo, [side, side, side, side, top, side]);
   };
-  for (let i = 0; i < hdrCount; i++) {
-    registerMcuPin([String(13 - i), `D${13 - i}`, `GP${i}`, `PB${15 - i}`], i, true);
-    registerMcuPin(
-      i < 6
-        ? [`A${i}`, `3.3V`, `5V`, `VCC`, `3V3`, `GND`, `GND.${i + 1}`, `VIN`]
-        : [`A${i - 6}`, `IO${14 + i}`, `PA${i}`, `PB${i}`],
-      i,
-      false,
+
+  const ready = () => onArtReady?.();
+
+  /* ============ 1. MCU BOARD (pure Wokwi art top) ============ */
+  const unoSpec = WOKWI_PART_ART['arduino-uno'];
+  const maxPcbW = W - 1.2;
+  const maxPcbH = H - 1.0;
+  const unoScale = Math.min(maxPcbW / unoSpec.wMm, maxPcbH / unoSpec.hMm, S);
+  const pcbW = unoSpec.wMm * unoScale;
+  const pcbH = unoSpec.hMm * unoScale;
+  const pcbX = -W * 0.5 + wall + pcbW * 0.5 + 0.12;
+  const pcbY = -H * 0.08;
+
+  const unoTex = createWokwiTexture(unoSpec, { pxPerMm: 10, onReady: ready });
+  const pcbMesh = partBox(pcbW, pcbH, unoSpec.thickness, unoTex, boardSpec.pcbColor);
+  pcbMesh.position.set(pcbX, pcbY, pcbZ);
+  internalsGroup.add(pcbMesh);
+
+  // register MCU pins from the Wokwi table
+  unoSpec.pins.forEach((p) => {
+    const v = pinToWorld(
+      new THREE.Vector3(pcbX, pcbY, pcbZ + unoSpec.thickness * 0.5),
+      pcbW, pcbH, p, 0.06,
     );
-  }
-  pinWorldMap.set(`${mcuId}:5V`, new THREE.Vector3(pcbOffsetX - hdrSpan * 0.25, pcbOffsetY - pcbH * 0.41, pcbZ + 0.38));
-  pinWorldMap.set(`${mcuId}:3.3V`, new THREE.Vector3(pcbOffsetX - hdrSpan * 0.32, pcbOffsetY - pcbH * 0.41, pcbZ + 0.38));
-  pinWorldMap.set(`${mcuId}:3V3`, new THREE.Vector3(pcbOffsetX - hdrSpan * 0.32, pcbOffsetY - pcbH * 0.41, pcbZ + 0.38));
-  pinWorldMap.set(`${mcuId}:GND`, new THREE.Vector3(pcbOffsetX - hdrSpan * 0.18, pcbOffsetY - pcbH * 0.41, pcbZ + 0.38));
-  pinWorldMap.set(`${mcuId}:GND.1`, new THREE.Vector3(pcbOffsetX - hdrSpan * 0.18, pcbOffsetY - pcbH * 0.41, pcbZ + 0.38));
-  pinWorldMap.set(`${mcuId}:A4`, new THREE.Vector3(pcbOffsetX + hdrSpan * 0.25, pcbOffsetY - pcbH * 0.41, pcbZ + 0.38));
-  pinWorldMap.set(`${mcuId}:A5`, new THREE.Vector3(pcbOffsetX + hdrSpan * 0.32, pcbOffsetY - pcbH * 0.41, pcbZ + 0.38));
+    pinWorldMap.set(`${mcuId}:${p.name}`, v);
+    // secondary aliases (Wokwi pin names vs diagram pin names)
+    if (p.name === '3.3V') pinWorldMap.set(`${mcuId}:3V3`, v);
+    if (p.name === 'GND.1') pinWorldMap.set(`${mcuId}:GND`, v);
+    if (p.name === 'GND.2') pinWorldMap.set(`${mcuId}:GND.1`, v);
+    if (p.name === 'GND.3') pinWorldMap.set(`${mcuId}:GND.2`, v);
+  });
 
-  // MCU-specific 3D silicon / RF shield / USB jack / crystal / buttons
-  const isWifiBoard = hardware.boardFamily === 'esp32' || hardware.boardFamily === 'esp8266';
-  if (isWifiBoard) {
-    // RF Metal Shield (ESP-WROOM-32 / ESP-12) with laser-etched apertures
-    const shieldGeo = new THREE.BoxGeometry(1.55, 1.35, 0.28);
-    const shield = new THREE.Mesh(shieldGeo, metalMat);
-    shield.position.set(pcbOffsetX + pcbW * 0.18, pcbOffsetY, pcbZ + 0.22);
-    internalsGroup.add(shield);
-    const shieldMarkTex = (() => {
-      const c = document.createElement('canvas');
-      c.width = 256; c.height = 224;
-      const x = c.getContext('2d')!;
-      x.fillStyle = '#9aa3ad'; x.fillRect(0, 0, 256, 224);
-      x.fillStyle = '#6b7280';
-      x.fillRect(16, 16, 224, 74);
-      x.fillStyle = '#111827';
-      x.font = 'bold 26px monospace';
-      x.textAlign = 'center';
-      x.fillText('ESP32-WROOM-32', 128, 62);
-      x.font = '13px monospace';
-      x.fillStyle = '#374151';
-      x.fillText('FCC ID: 2AC7Z-ESPWROOM32', 128, 116);
-      x.fillText('IC: 20967', 128, 136);
-      x.fillText('2.4GHz WiFi + BT', 128, 156);
-      return new THREE.CanvasTexture(c);
-    })();
-    shieldMarkTex.colorSpace = THREE.SRGBColorSpace;
-    const shieldMarkMat = new THREE.MeshStandardMaterial({ map: shieldMarkTex, roughness: 0.32, metalness: 0.85 });
-    const shieldMark = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 1.3), shieldMarkMat);
-    shieldMark.rotation.x = -Math.PI / 2;
-    shieldMark.position.set(pcbOffsetX + pcbW * 0.18, pcbOffsetY, pcbZ + 0.37);
-    internalsGroup.add(shieldMark);
-    // PCB Meander Gold WiFi Antenna trace extension
-    const antTraceGeo = new THREE.BoxGeometry(0.65, 1.15, 0.04);
-    const antTrace = new THREE.Mesh(antTraceGeo, goldMat);
-    antTrace.position.set(pcbOffsetX + pcbW * 0.42, pcbOffsetY, pcbZ + 0.1);
-    internalsGroup.add(antTrace);
-    // Micro-USB silver connector on left edge
-    const usbGeo = new THREE.BoxGeometry(0.55, 0.72, 0.26);
-    const usb = new THREE.Mesh(usbGeo, metalMat);
-    usb.position.set(pcbOffsetX - pcbW * 0.45, pcbOffsetY, pcbZ + 0.2);
-    // EN + BOOT tactile micro-buttons
-    const microBtnGeo = new THREE.BoxGeometry(0.24, 0.24, 0.14);
-    const btnEn = new THREE.Mesh(microBtnGeo, blackPlasticMat);
-    btnEn.position.set(pcbOffsetX - pcbW * 0.28, pcbOffsetY + 0.55, pcbZ + 0.15);
-    const btnBoot = new THREE.Mesh(microBtnGeo, blackPlasticMat);
-    btnBoot.position.set(pcbOffsetX - pcbW * 0.28, pcbOffsetY - 0.55, pcbZ + 0.15);
-    internalsGroup.add(usb, btnEn, btnBoot);
-    disposables.push(shieldGeo, shieldMarkTex, shieldMarkMat, shieldMark.geometry, antTraceGeo, usbGeo, microBtnGeo);
+  registerCinematicPart(
+    mcuId,
+    boardSpec.label,
+    hardware.boardFamily === 'esp32'
+      ? 'The main brain. Dual-core 240 MHz Xtensa MCU with built-in WiFi and Bluetooth, running the sketch firmware.'
+      : 'The main brain. ATmega328P 8-bit AVR at 16 MHz with 32 KB flash, executing the sketch from the DIP-28 package.',
+    '#ff7315',
+    new THREE.Vector3(pcbX, pcbY, pcbZ + 0.3),
+    Math.max(pcbW, pcbH) * 0.62,
+  );
 
-    registerCinematicPart(
-      mcuId,
-      boardSpec.label,
-      hardware.boardFamily === 'esp32'
-        ? 'The main brain. Dual-core 240 MHz Xtensa MCU with built-in WiFi and Bluetooth, running the sketch firmware.'
-        : 'The main brain. 80 MHz ESP8266 with 802.11n WiFi, running the sketch firmware.',
-      '#ff7315',
-      new THREE.Vector3(pcbOffsetX, pcbOffsetY, pcbZ + 0.3),
-      Math.max(pcbW, pcbH) * 0.62,
-    );
-  } else if (hardware.boardFamily === 'bluepill') {
-    // Rotated 45° STM32 LQFP-48 chip + 8MHz silver crystal + yellow BOOT jumpers
-    const mcuGeo = new THREE.BoxGeometry(0.75, 0.75, 0.16);
-    const mcu = new THREE.Mesh(mcuGeo, blackPlasticMat);
-    mcu.rotation.z = Math.PI / 4;
-    mcu.position.set(pcbOffsetX, pcbOffsetY, pcbZ + 0.16);
-    const bootGeo = new THREE.BoxGeometry(0.42, 0.22, 0.22);
-    const bootMat = new THREE.MeshStandardMaterial({ color: '#eab308', roughness: 0.4 });
-    const bootJumper = new THREE.Mesh(bootGeo, bootMat);
-    bootJumper.position.set(pcbOffsetX + pcbW * 0.22, pcbOffsetY + 0.35, pcbZ + 0.18);
-    const usbGeo = new THREE.BoxGeometry(0.5, 0.68, 0.22);
-    const usb = new THREE.Mesh(usbGeo, metalMat);
-    usb.position.set(pcbOffsetX - pcbW * 0.44, pcbOffsetY, pcbZ + 0.19);
-    internalsGroup.add(mcu, bootJumper, usb);
-    disposables.push(mcuGeo, bootGeo, bootMat, usbGeo);
-
-    registerCinematicPart(
-      mcuId,
-      boardSpec.label,
-      'The main brain. STM32F103C8 Cortex-M3 at 72 MHz with 64 KB flash, executing the compiled sketch.',
-      '#ff7315',
-      new THREE.Vector3(pcbOffsetX, pcbOffsetY, pcbZ + 0.3),
-      Math.max(pcbW, pcbH) * 0.62,
-    );
-  } else if (hardware.boardFamily === 'rpipico') {
-    // Green Pico RP2040 + white BOOTSEL button + Micro-USB
-    const mcuGeo = new THREE.BoxGeometry(0.65, 0.65, 0.15);
-    const mcu = new THREE.Mesh(mcuGeo, blackPlasticMat);
-    mcu.position.set(pcbOffsetX, pcbOffsetY, pcbZ + 0.16);
-    const bootselGeo = new THREE.BoxGeometry(0.32, 0.24, 0.14);
-    const bootselMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.35 });
-    const bootsel = new THREE.Mesh(bootselGeo, bootselMat);
-    bootsel.position.set(pcbOffsetX - pcbW * 0.22, pcbOffsetY + 0.2, pcbZ + 0.16);
-    const usbGeo = new THREE.BoxGeometry(0.48, 0.65, 0.22);
-    const usb = new THREE.Mesh(usbGeo, metalMat);
-    usb.position.set(pcbOffsetX - pcbW * 0.45, pcbOffsetY, pcbZ + 0.19);
-    internalsGroup.add(mcu, bootsel, usb);
-    disposables.push(mcuGeo, bootselGeo, bootselMat, usbGeo);
-
-    registerCinematicPart(
-      mcuId,
-      boardSpec.label,
-      'The main brain. RP2040 dual-core Cortex-M0+ at 133 MHz with 264 KB SRAM, running the sketch.',
-      '#ff7315',
-      new THREE.Vector3(pcbOffsetX, pcbOffsetY, pcbZ + 0.3),
-      Math.max(pcbW, pcbH) * 0.62,
-    );
-  } else {
-    // Classic Arduino Uno / Mega / Nano: DIP-28 ATmega328P + USB-B + DC jack + 16MHz Crystal + Reset button
-    const chipBodyGeo = new THREE.BoxGeometry(Math.min(pcbW * 0.42, 2.5), 0.72, 0.24);
-    const chip = new THREE.Mesh(chipBodyGeo, chipMat);
-    chip.position.set(pcbOffsetX + pcbW * 0.12, pcbOffsetY - 0.12, pcbZ + 0.18);
-    // DIP legs (two rows of 14)
-    const legGeo = new THREE.BoxGeometry(0.05, 0.09, 0.22);
-    for (let i = 0; i < 14; i++) {
-      const lx = chip.position.x - chipBodyGeo.parameters.width! / 2 + 0.12 + i * ((chipBodyGeo.parameters.width! - 0.24) / 13);
-      const legL = new THREE.Mesh(legGeo, goldMat);
-      legL.position.set(lx, chip.position.y + 0.42, pcbZ + 0.14);
-      const legR = new THREE.Mesh(legGeo, goldMat);
-      legR.position.set(lx, chip.position.y - 0.42, pcbZ + 0.14);
-      internalsGroup.add(legL, legR);
-    }
-    const xtalGeo = new THREE.CylinderGeometry(0.14, 0.14, 0.65, 10);
-    const xtal = new THREE.Mesh(xtalGeo, metalMat);
-    xtal.rotation.z = Math.PI / 2;
-    xtal.position.set(pcbOffsetX - pcbW * 0.14, pcbOffsetY + 0.35, pcbZ + 0.16);
-    const usbGeo = new THREE.BoxGeometry(1.15, 1.05, 0.72);
-    const usb = new THREE.Mesh(usbGeo, metalMat);
-    usb.position.set(pcbOffsetX - pcbW * 0.43, pcbOffsetY + pcbH * 0.22, pcbZ + 0.44);
-    const dcGeo = new THREE.BoxGeometry(1.05, 0.85, 0.66);
-    const dc = new THREE.Mesh(dcGeo, blackPlasticMat);
-    dc.position.set(pcbOffsetX - pcbW * 0.43, pcbOffsetY - pcbH * 0.24, pcbZ + 0.4);
-    const rstGeo = new THREE.CylinderGeometry(0.16, 0.16, 0.22, 12);
-    const rstMat = new THREE.MeshStandardMaterial({ color: '#dc2626', roughness: 0.4 });
-    const rst = new THREE.Mesh(rstGeo, rstMat);
-    rst.rotation.x = Math.PI / 2;
-    rst.position.set(pcbOffsetX - pcbW * 0.36, pcbOffsetY + pcbH * 0.41, pcbZ + 0.22);
-    // Voltage regulator (SOT-223) + electrolytic caps
-    const regGeo = new THREE.BoxGeometry(0.42, 0.3, 0.18);
-    const reg = new THREE.Mesh(regGeo, blackPlasticMat);
-    reg.position.set(pcbOffsetX - pcbW * 0.2, pcbOffsetY - pcbH * 0.3, pcbZ + 0.18);
-    const capGeo = new THREE.CylinderGeometry(0.14, 0.14, 0.34, 12);
-    const capMat = new THREE.MeshStandardMaterial({ color: '#1e3a8a', roughness: 0.35 });
-    const cap1 = new THREE.Mesh(capGeo, capMat);
-    cap1.position.set(pcbOffsetX + pcbW * 0.32, pcbOffsetY + pcbH * 0.3, pcbZ + 0.2);
-    const cap2 = new THREE.Mesh(capGeo, capMat);
-    cap2.position.set(pcbOffsetX + pcbW * 0.4, pcbOffsetY + pcbH * 0.3, pcbZ + 0.2);
-    internalsGroup.add(chip, xtal, usb, dc, rst, reg, cap1, cap2);
-    disposables.push(chipBodyGeo, legGeo, xtalGeo, usbGeo, dcGeo, rstGeo, rstMat, regGeo, capGeo, capMat);
-
-    registerCinematicPart(
-      mcuId,
-      boardSpec.label,
-      'The main brain. ATmega328P 8-bit AVR at 16 MHz with 32 KB flash, executing the sketch from the DIP-28 package.',
-      '#ff7315',
-      new THREE.Vector3(pcbOffsetX, pcbOffsetY, pcbZ + 0.3),
-      Math.max(pcbW, pcbH) * 0.62,
-    );
-  }
-
-  // === 2. BREADBOARD + INTERNAL CIRCZY MODULES ===
-  const rightZoneX = Math.max(pcbOffsetX + pcbW * 0.5 + 0.5, W * 0.18);
-  let moduleSlotIdx = 0;
-  const nextModulePos = () => {
-    const col = moduleSlotIdx % 2;
-    const row = Math.floor(moduleSlotIdx / 2);
-    moduleSlotIdx++;
-    const x = Math.min(W * 0.38, rightZoneX + col * 1.45);
-    const y = H * 0.24 - row * 1.35;
-    return new THREE.Vector3(x, Math.max(-H * 0.32, y), pcbZ + 0.14);
+  /* ============ 2. MODULES (Wokwi art + 3D relief) ============ */
+  const layoutZone = {
+    x0: pcbX + pcbW * 0.5 + 0.45,
+    x1: W * 0.5 - wall - 0.3,
+    y0: H * 0.42,
+    y1: -H * 0.42,
   };
+  let cursorX = layoutZone.x0;
+  let cursorY = layoutZone.y0;
 
   const parts = hardware.diagram.parts;
   parts.forEach((p) => {
     const t = p.type.toLowerCase();
-    if (
-      t.includes('arduino') ||
-      t.includes('esp') ||
-      t.includes('nodemcu') ||
-      t.includes('pico') ||
-      t.includes('bluepill') ||
-      t.includes('d1')
-    ) {
+    // NOTE: use the ordered artSpecForType() mapping (displays before the
+    // MCU catch-all — 'ssd1306' contains 'd1' and would be skipped here).
+    const mappedEarly = artSpecForType(t);
+    if (mappedEarly?.kind === 'mcu') {
       return;
     }
 
-    if (t.includes('breadboard')) {
-      const bbW = Math.min(W * 0.36, t.includes('mini') ? 2.6 : 4.2);
-      const bbH = Math.min(H * 0.62, t.includes('mini') ? 2.1 : 3.2);
-      const bbTex = createBreadboardTexture();
-      const bbTopMat = new THREE.MeshStandardMaterial({ map: bbTex, roughness: 0.55 });
-      const bbSideMat = new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.6 });
-      const bbGeo = new THREE.BoxGeometry(bbW, bbH, 0.34);
-      const bbMesh = new THREE.Mesh(bbGeo, [
-        bbSideMat,
-        bbSideMat,
-        bbSideMat,
-        bbSideMat,
-        bbTopMat,
-        bbSideMat,
-      ]);
-      const bbX = Math.min(W * 0.28, rightZoneX + bbW * 0.25);
-      bbMesh.position.set(bbX, 0, pcbZ + 0.14);
-      internalsGroup.add(bbMesh);
-      disposables.push(bbTex, bbTopMat, bbSideMat, bbGeo);
-      pinWorldMap.set(`${p.id}:*`, new THREE.Vector3(bbX, 0, pcbZ + 0.32));
-      return;
-    }
-
-    const pos = nextModulePos();
-
+    // ---- resistor: keep the axial 3D body (Wokwi has no board art for it) ----
     if (t.includes('resistor')) {
       const bands = decodeResistorBands(p.value ?? '220');
       const bodyGeo = new THREE.CylinderGeometry(0.11, 0.11, 0.44, 12);
       const bodyMat = new THREE.MeshStandardMaterial({ color: '#e6c89c', roughness: 0.5 });
       const resBody = new THREE.Mesh(bodyGeo, bodyMat);
       resBody.rotation.z = Math.PI / 2;
-      resBody.position.set(pos.x, pos.y, pos.z + 0.12);
+      resBody.position.set(cursorX + 0.4, cursorY, pcbZ + 0.2);
       const leadGeo = new THREE.CylinderGeometry(0.025, 0.025, 0.95, 8);
       const lead = new THREE.Mesh(leadGeo, metalMat);
       lead.rotation.z = Math.PI / 2;
-      lead.position.set(pos.x, pos.y, pos.z + 0.12);
+      lead.position.copy(resBody.position);
       internalsGroup.add(resBody, lead);
       disposables.push(bodyGeo, bodyMat, leadGeo);
       bands.forEach((bandColor, bi) => {
@@ -600,279 +235,157 @@ export function buildCirczyInternals3D({
         const bMat = new THREE.MeshStandardMaterial({ color: bandColor, roughness: 0.4 });
         const bMesh = new THREE.Mesh(bGeo, bMat);
         bMesh.rotation.z = Math.PI / 2;
-        bMesh.position.set(pos.x - 0.13 + bi * 0.085, pos.y, pos.z + 0.12);
+        bMesh.position.set(resBody.position.x - 0.13 + bi * 0.085, cursorY, pcbZ + 0.2);
         internalsGroup.add(bMesh);
         disposables.push(bGeo, bMat);
       });
-      pinWorldMap.set(`${p.id}:1`, new THREE.Vector3(pos.x - 0.42, pos.y, pos.z + 0.12));
-      pinWorldMap.set(`${p.id}:2`, new THREE.Vector3(pos.x + 0.42, pos.y, pos.z + 0.12));
+      pinWorldMap.set(`${p.id}:1`, new THREE.Vector3(resBody.position.x - 0.42, cursorY, pcbZ + 0.2));
+      pinWorldMap.set(`${p.id}:2`, new THREE.Vector3(resBody.position.x + 0.42, cursorY, pcbZ + 0.2));
+      advanceCursor(1.0);
       return;
     }
 
-    if (t.includes('relay')) {
-      const chCount = t.includes('4ch') ? 4 : t.includes('2ch') ? 2 : 1;
-      const modW = Math.min(2.6, 0.65 + chCount * 0.45);
-      const modPcbGeo = new THREE.BoxGeometry(modW, 1.15, 0.1);
-      const modPcbMat = new THREE.MeshStandardMaterial({ color: '#15803d', roughness: 0.48 });
-      const modPcb = new THREE.Mesh(modPcbGeo, modPcbMat);
-      modPcb.position.set(pos.x, pos.y, pos.z);
-      internalsGroup.add(modPcb);
-      disposables.push(modPcbGeo, modPcbMat);
+    const mapped = artSpecForType(t);
+    if (!mapped) {
+      // generic miniature module PCB (unmapped types)
+      const pos = nextPos(0.7);
+      const miniGeo = new THREE.BoxGeometry(0.7, 0.7, 0.12);
+      const miniMat = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.48 });
+      const mini = new THREE.Mesh(miniGeo, miniMat);
+      mini.position.set(pos.x, pos.y, pcbZ + 0.06);
+      const chipGeo = new THREE.BoxGeometry(0.32, 0.32, 0.14);
+      const chip = new THREE.Mesh(chipGeo, bezelMat);
+      chip.position.set(pos.x, pos.y, pcbZ + 0.16);
+      internalsGroup.add(mini, chip);
+      disposables.push(miniGeo, miniMat, chipGeo);
+      pinWorldMap.set(`${p.id}:*`, new THREE.Vector3(pos.x, pos.y, pcbZ + 0.18));
+      return;
+    }
 
-      const cubeGeo = new THREE.BoxGeometry(0.38, 0.56, 0.48);
-      const cubeMat = new THREE.MeshStandardMaterial({ color: '#0284c7', roughness: 0.32 });
-      const termGeo = new THREE.BoxGeometry(0.36, 0.24, 0.28);
-      const termMat = new THREE.MeshStandardMaterial({ color: '#16a34a', roughness: 0.5 });
-      disposables.push(cubeGeo, cubeMat, termGeo, termMat);
+    const { spec, kind } = mapped;
 
-      for (let c = 0; c < chCount; c++) {
-        const cx = pos.x - ((chCount - 1) * 0.44) / 2 + c * 0.44;
-        const cube = new THREE.Mesh(cubeGeo, cubeMat);
-        cube.position.set(cx, pos.y + 0.1, pos.z + 0.28);
-        const term = new THREE.Mesh(termGeo, termMat);
-        term.position.set(cx, pos.y - 0.42, pos.z + 0.18);
-        internalsGroup.add(cube, term);
+    // scale to fit the module zone
+    const zoneW = layoutZone.x1 - layoutZone.x0;
+    const maxW = Math.min(zoneW, spec.wMm * S * 1.6);
+    const maxH = Math.min(H * 0.55, spec.hMm * S * 1.6);
+    const scale = Math.min(maxW / (spec.wMm * S), maxH / (spec.hMm * S), 1.6);
+    const wU = spec.wMm * S * scale;
+    const hU = spec.hMm * S * scale;
+    const pos = nextPos(Math.max(wU, 0.55));
+
+    // color from diagram attrs (LEDs / buttons)
+    const rawColor = (p as { color?: string }).color;
+    const recolor = spec.tintable && rawColor && rawColor.startsWith('#') ? rawColor : undefined;
+
+    const pxPerMm = Math.max(8, Math.min(16, 640 / Math.max(spec.wMm, spec.hMm)));
+    const tex = createWokwiTexture(spec, { pxPerMm, recolor, onReady: ready });
+    const mesh = partBox(wU, hU, spec.thickness, tex, kindSideColor(kind));
+    mesh.position.set(pos.x, pos.y, pcbZ + spec.thickness * 0.5 + 0.02);
+
+    // ---- 3D relief so parts are not flat stickers ----
+    if (kind === 'button') {
+      const capGeo = new THREE.CylinderGeometry(wU * 0.32, wU * 0.33, spec.relief!, 28);
+      const capMat = new THREE.MeshStandardMaterial({
+        color: recolor ?? '#dc2626', roughness: 0.32, metalness: 0.05,
+      });
+      const cap = new THREE.Mesh(capGeo, capMat);
+      cap.rotation.x = Math.PI / 2;
+      cap.position.set(pos.x, pos.y, pcbZ + spec.thickness + spec.relief! * 0.4);
+      internalsGroup.add(cap);
+      disposables.push(capGeo, capMat);
+    } else if (kind === 'buzzer') {
+      const domeGeo = new THREE.CylinderGeometry(wU * 0.48, wU * 0.48, spec.relief!, 32);
+      const domeMat = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.42 });
+      const dome = new THREE.Mesh(domeGeo, domeMat);
+      dome.position.set(pos.x, pos.y, pcbZ + spec.thickness + spec.relief! * 0.5);
+      const holeGeo = new THREE.CylinderGeometry(wU * 0.09, wU * 0.09, 0.02, 12);
+      const hole = new THREE.Mesh(holeGeo, new THREE.MeshStandardMaterial({ color: '#6b7280' }));
+      hole.position.set(pos.x, pos.y, pcbZ + spec.thickness + spec.relief! + 0.005);
+      internalsGroup.add(dome, hole);
+      disposables.push(domeGeo, domeMat, holeGeo);
+    } else if (kind === 'pot') {
+      const knobGeo = new THREE.CylinderGeometry(wU * 0.36, wU * 0.38, spec.relief!, 28);
+      const knobMat = new THREE.MeshStandardMaterial({ color: '#e4e8eb', roughness: 0.36 });
+      const knob = new THREE.Mesh(knobGeo, knobMat);
+      knob.rotation.x = Math.PI / 2;
+      knob.position.set(pos.x, pos.y, pcbZ + spec.thickness + spec.relief! * 0.45);
+      internalsGroup.add(knob);
+      disposables.push(knobGeo, knobMat);
+    } else if (kind === 'led') {
+      const lensGeo = new THREE.SphereGeometry(Math.max(wU, 0.16) * 0.5, 18, 14);
+      const ledHex = recolor ?? '#ef4444';
+      const lensMat = new THREE.MeshStandardMaterial({
+        color: ledHex, emissive: ledHex, emissiveIntensity: 0.25, roughness: 0.18,
+      });
+      const lens = new THREE.Mesh(lensGeo, lensMat);
+      lens.position.set(pos.x, pos.y, pcbZ + spec.thickness + 0.07);
+      internalsGroup.add(lens);
+      disposables.push(lensGeo, lensMat);
+    } else if (kind === 'sensor' || kind === 'display' || kind === 'module' || kind === 'keypad') {
+      if (spec.relief && spec.relief > 0.15) {
+        const glassGeo = new THREE.BoxGeometry(wU * 0.9, hU * 0.55, 0.03);
+        const glassMat = new THREE.MeshPhysicalMaterial({
+          color: '#0b1220', transparent: true, opacity: 0.35, roughness: 0.1, clearcoat: 1,
+        });
+        const glass = new THREE.Mesh(glassGeo, glassMat);
+        glass.position.set(pos.x, pos.y - hU * 0.05, pcbZ + spec.thickness + 0.03);
+        internalsGroup.add(glass);
+        disposables.push(glassGeo, glassMat);
       }
-      pinWorldMap.set(`${p.id}:*`, new THREE.Vector3(pos.x, pos.y + 0.5, pos.z + 0.2));
-      registerCinematicPart(
-        p.id,
-        t.includes('4ch') ? 'Relay Module 4-Channel' : t.includes('2ch') ? 'Relay Module 2-Channel' : 'Relay Module',
-        `Electromechanical switching module isolating the MCU from higher-voltage loads. ${chCount} channel${chCount > 1 ? 's' : ''}, driven active-LOW from the digital pins.`,
-        '#38e4ff',
-        pos.clone().setZ(pos.z + 0.3),
-        0.95,
-      );
-      return;
     }
+    internalsGroup.add(mesh);
 
-    if (t === 'dht22' || t === 'dht11') {
-      const housingGeo = new THREE.BoxGeometry(0.75, 0.95, 0.36);
-      const housingMat = new THREE.MeshStandardMaterial({
-        color: t === 'dht22' ? '#f8fafc' : '#38bdf8',
-        roughness: 0.45,
-      });
-      const mesh = new THREE.Mesh(housingGeo, housingMat);
-      mesh.position.set(pos.x, pos.y, pos.z + 0.18);
-      internalsGroup.add(mesh);
-      disposables.push(housingGeo, housingMat);
-      pinWorldMap.set(`${p.id}:*`, new THREE.Vector3(pos.x, pos.y - 0.45, pos.z + 0.15));
-      registerCinematicPart(
-        p.id,
-        t.toUpperCase(),
-        'Digital temperature and humidity sensor with a single-wire protocol, polled by the firmware for climate readings.',
-        '#4af584',
-        pos.clone().setZ(pos.z + 0.25),
-        0.72,
-      );
-      return;
-    }
-
-    if (t === 'ds1307') {
-      const rtcPcbGeo = new THREE.BoxGeometry(0.9, 0.9, 0.1);
-      const rtcPcbMat = new THREE.MeshStandardMaterial({ color: '#1d4ed8', roughness: 0.45 });
-      const rtcPcb = new THREE.Mesh(rtcPcbGeo, rtcPcbMat);
-      rtcPcb.position.set(pos.x, pos.y, pos.z);
-      const cellGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.14, 20);
-      const cell = new THREE.Mesh(cellGeo, metalMat);
-      cell.rotation.x = Math.PI / 2;
-      cell.position.set(pos.x, pos.y, pos.z + 0.12);
-      internalsGroup.add(rtcPcb, cell);
-      disposables.push(rtcPcbGeo, rtcPcbMat, cellGeo);
-      pinWorldMap.set(`${p.id}:*`, new THREE.Vector3(pos.x - 0.35, pos.y, pos.z + 0.12));
-      registerCinematicPart(
-        p.id,
-        'DS1307 RTC',
-        'Real-time clock backed by a CR2032 coin cell, keeping accurate time over I2C even when the main power is off.',
-        '#38e4ff',
-        pos.clone().setZ(pos.z + 0.25),
-        0.72,
-      );
-      return;
-    }
-
-    if (t === 'ssd1306' || t === 'sh1106' || t === 'lcd1602' || t === 'lcd2004' || t.includes('lcd')) {
-      pinWorldMap.set(`${p.id}:*`, new THREE.Vector3(pos.x, pos.y, pos.z + 0.18));
-      registerCinematicPart(
-        p.id,
-        t.includes('lcd') ? 'LCD Display' : 'OLED Display',
-        'The primary user interface: the firmware renders live telemetry and menus onto this display.',
-        '#ffd166',
-        pos.clone().setZ(pos.z + 0.25),
-        0.75,
-      );
-      return;
-    }
-
-    if (t === 'buzzer') {
-      pinWorldMap.set(`${p.id}:*`, new THREE.Vector3(pos.x, pos.y, pos.z + 0.18));
-      registerCinematicPart(
-        p.id,
-        'Piezo Buzzer',
-        'Audible feedback transducer driven by tone() PWM — beeps for alerts, confirmations and melodies.',
-        '#ff6b6b',
-        pos.clone().setZ(pos.z + 0.25),
-        0.6,
-      );
-      return;
-    }
-
-    if (t === 'hc-sr04') {
-      pinWorldMap.set(`${p.id}:*`, new THREE.Vector3(pos.x, pos.y, pos.z + 0.18));
-      registerCinematicPart(
-        p.id,
-        'HC-SR04 Ultrasonic',
-        'Time-of-flight distance sensor: TRIG emits a 40 kHz pulse train, ECHO returns the round-trip time.',
-        '#4af584',
-        pos.clone().setZ(pos.z + 0.25),
-        0.75,
-      );
-      return;
-    }
-
-    if (t === 'servo') {
-      const bodyGeo = new THREE.BoxGeometry(0.95, 0.52, 0.82);
-      const bodyMat = new THREE.MeshStandardMaterial({
-        color: '#0284c7',
-        transparent: true,
-        opacity: 0.82,
-        roughness: 0.32,
-      });
-      const gearGeo = new THREE.CylinderGeometry(0.22, 0.22, 0.24, 16);
-      const body = new THREE.Mesh(bodyGeo, bodyMat);
-      body.position.set(pos.x, pos.y, pos.z + 0.22);
-      const gear = new THREE.Mesh(gearGeo, metalMat);
-      gear.rotation.x = Math.PI / 2;
-      gear.position.set(pos.x + 0.22, pos.y, pos.z + 0.65);
-      internalsGroup.add(body, gear);
-      disposables.push(bodyGeo, bodyMat, gearGeo);
-      pinWorldMap.set(`${p.id}:*`, new THREE.Vector3(pos.x - 0.4, pos.y, pos.z + 0.15));
-      registerCinematicPart(
-        p.id,
-        'Servo Motor',
-        'Closed-loop positional actuator: the firmware sends PWM width in microseconds to rotate the output shaft 0–180°.',
-        '#ffd166',
-        pos.clone().setZ(pos.z + 0.3),
-        0.85,
-      );
-      return;
-    }
-
-    if (t.includes('mpu') || t === 'bmp280' || t === 'bme280' || t === 'adxl345' || t === 'hmc5883l') {
-      pinWorldMap.set(`${p.id}:*`, new THREE.Vector3(pos.x, pos.y, pos.z + 0.18));
-      const names: Record<string, string> = {
-        mpu6050: 'MPU-6050 IMU',
-        bmp280: 'BMP280 Barometer',
-        bme280: 'BME280 Env Sensor',
-        adxl345: 'ADXL345 Accelerometer',
-        hmc5883l: 'HMC5883L Magnetometer',
-      };
-      const descs: Record<string, string> = {
-        mpu6050: '6-axis inertial measurement unit: 3-axis accelerometer + 3-axis gyroscope over I2C for motion tracking.',
-        bmp280: 'Barometric pressure and altitude sensor communicating over I2C, used for weather trend calculations.',
-        bme280: 'Combined humidity, pressure and temperature environmental sensor on the I2C bus.',
-        adxl345: '3-axis ±2g accelerometer for tilt and tap detection over I2C.',
-        hmc5883l: '3-axis digital magnetometer for compass heading over I2C.',
-      };
-      registerCinematicPart(
-        p.id,
-        names[t] ?? 'Sensor Module',
-        descs[t] ?? 'I2C sensor module sampled by the firmware.',
-        '#4af584',
-        pos.clone().setZ(pos.z + 0.25),
-        0.7,
-      );
-      return;
-    }
-
-    if (t.includes('keypad')) {
-      pinWorldMap.set(`${p.id}:*`, new THREE.Vector3(pos.x, pos.y, pos.z + 0.18));
-      registerCinematicPart(
-        p.id,
-        'Matrix Keypad',
-        'Rows × columns scanned by the firmware to detect key presses with a minimal number of GPIO pins.',
-        '#ffd166',
-        pos.clone().setZ(pos.z + 0.25),
-        0.75,
-      );
-      return;
-    }
-
-    if (t === 'potentiometer' || t.includes('pot')) {
-      pinWorldMap.set(`${p.id}:*`, new THREE.Vector3(pos.x, pos.y, pos.z + 0.18));
-      registerCinematicPart(
-        p.id,
-        'Potentiometer',
-        'Analog input dial: the wiper voltage is read by the ADC and mapped to firmware parameters.',
-        '#ffd166',
-        pos.clone().setZ(pos.z + 0.25),
-        0.65,
-      );
-      return;
-    }
-
-    if (t === 'led' || t === 'rgb-led' || t.includes('neopixel')) {
-      pinWorldMap.set(`${p.id}:*`, new THREE.Vector3(pos.x, pos.y, pos.z + 0.18));
-      registerCinematicPart(
-        p.id,
-        t.includes('neopixel') ? 'NeoPixel LED' : t === 'rgb-led' ? 'RGB LED' : 'Status LED',
-        'Indicator light driven directly by the MCU GPIO (through a current-limiting resistor), showing firmware state at a glance.',
-        '#ff6b6b',
-        pos.clone().setZ(pos.z + 0.25),
-        0.55,
-      );
-      return;
-    }
-
-    if (t.includes('rfid') || t === 'microsd' || t === 'hc05' || t === 'gps') {
-      pinWorldMap.set(`${p.id}:*`, new THREE.Vector3(pos.x, pos.y, pos.z + 0.18));
-      const names: Record<string, string> = {
-        'rfid-rc522': 'RFID Reader RC522',
-        microsd: 'microSD Card Slot',
-        hc05: 'Bluetooth HC-05',
-        gps: 'GPS NEO-6M',
-      };
-      const descs: Record<string, string> = {
-        'rfid-rc522': '13.56 MHz NFC reader over SPI; taps are matched against authorized card UIDs.',
-        microsd: 'SPI mass-storage socket for logging data and loading assets.',
-        hc05: 'Classic Bluetooth SPP bridge for wireless serial commands.',
-        gps: 'NMEA 0183 receiver delivering position fixes over UART at 9600 baud.',
-      };
-      registerCinematicPart(
-        p.id,
-        names[t] ?? 'Communication Module',
-        descs[t] ?? 'Communication module wired to the MCU bus.',
-        '#38e4ff',
-        pos.clone().setZ(pos.z + 0.25),
-        0.72,
-      );
-      return;
-    }
-
-    // Generic miniature Circzy module PCB
-    const miniGeo = new THREE.BoxGeometry(0.7, 0.7, 0.12);
-    const miniMat = new THREE.MeshStandardMaterial({
-      color: t === 'bmp280' ? '#7e22ce' : t === 'hc05' ? '#1d4ed8' : '#0f172a',
-      roughness: 0.48,
+    // ---- pin endpoints from the Wokwi table ----
+    const partCenter = new THREE.Vector3(pos.x, pos.y, pcbZ + spec.thickness * 0.5);
+    spec.pins.forEach((pin) => {
+      const v = pinToWorld(partCenter, wU, hU, pin, 0.05);
+      pinWorldMap.set(`${p.id}:${pin.name}`, v);
     });
-    const mini = new THREE.Mesh(miniGeo, miniMat);
-    mini.position.set(pos.x, pos.y, pos.z + 0.04);
-    const chipGeo = new THREE.BoxGeometry(0.32, 0.32, 0.14);
-    const chip = new THREE.Mesh(chipGeo, bezelMat);
-    chip.position.set(pos.x, pos.y, pos.z + 0.14);
-    internalsGroup.add(mini, chip);
-    disposables.push(miniGeo, miniMat, chipGeo);
-    pinWorldMap.set(`${p.id}:*`, new THREE.Vector3(pos.x, pos.y, pos.z + 0.18));
+    pinWorldMap.set(`${p.id}:*`, partCenter.clone());
+
+    // ---- cinematic tour entry ----
+    const label = cinematicLabel(p, kind, t);
+    const desc = cinematicDesc(p, kind, t, hardware);
+    const fact = pinFact(p, hardware);
+    registerCinematicPart(
+      p.id,
+      label,
+      fact ? `${desc} ${fact}` : desc,
+      kindColor(kind),
+      new THREE.Vector3(pos.x, pos.y, pcbZ + spec.thickness + 0.12),
+      Math.max(wU, hU) * 0.72 + 0.18,
+    );
+
+    advanceCursor(Math.max(wU, 0.55));
   });
 
-  // === 3. PIN-TO-PIN ROUTED COLORED JUMPER WIRES + BLACK DUPONT CONNECTORS ===
-  // Routing rules (Circzy-style, no spaghetti):
-  //   * wires land on the exact registered pin position of each part
-  //   * power (red) / GND (black) hug the PCB with a low arc
-  //   * signal wires arc above with staggered heights so they never z-fight
-  //   * horizontal midpoint offset keeps parallel runs separated
+  function nextPos(wU: number): THREE.Vector3 {
+    return new THREE.Vector3(cursorX + wU * 0.5, cursorY, pcbZ);
+  }
+  function advanceCursor(wU: number) {
+    cursorX += wU + 0.22;
+    if (cursorX > layoutZone.x1 - 0.3) {
+      cursorX = layoutZone.x0;
+      cursorY -= 0.95;
+      if (cursorY < layoutZone.y1) cursorY = layoutZone.y1;
+    }
+  }
+
+  /* ============ 3. WIRES (pin-to-pin, Circzy colors) ============ */
   const resolveEndpoint = (partId: string, pin: string, fallbackIdx: number): THREE.Vector3 => {
-    const exact = pinWorldMap.get(`${partId}:${pin.toUpperCase()}`);
+    const up = pin.toUpperCase();
+    const exact = pinWorldMap.get(`${partId}:${up}`);
     if (exact) return exact.clone();
+    // fuzzy pin matching through the wokwi tables
+    const partType = parts.find((pp) => pp.id === partId)?.type.toLowerCase() ?? '';
+    const mapped = artSpecForType(partType);
+    if (mapped) {
+      const m = matchWokwiPin(mapped.spec, pin);
+      if (m) {
+        const hit = pinWorldMap.get(`${partId}:${m.name}`);
+        if (hit) return hit.clone();
+      }
+    }
     const wildcard = pinWorldMap.get(`${partId}:*`);
     if (wildcard) {
       return wildcard.clone().add(new THREE.Vector3(((fallbackIdx % 3) - 1) * 0.12, 0, 0));
@@ -891,7 +404,7 @@ export function buildCirczyInternals3D({
 
   const isPowerWire = (w: { from: { pin: string }; to: { pin: string } }) => {
     const p = `${w.from.pin} ${w.to.pin}`.toUpperCase();
-    return /(^|\s)(5V|3V3|3\.3V|VCC|VDD|V\+|VIN|VBUS)(\s|$)/.test(p);
+    return /(^|\s)(5V|3V3|3\.3V|VCC|VDD|V\+|VIN|VBUS)(\s|$|\.)/.test(p);
   };
   const isGndWire = (w: { from: { pin: string }; to: { pin: string } }) => {
     const p = `${w.from.pin} ${w.to.pin}`.toUpperCase();
@@ -907,9 +420,8 @@ export function buildCirczyInternals3D({
 
     const power = isPowerWire(w);
     const gnd = isGndWire(w);
-    // Power/GND: flat service loop along the PCB. Signal: elevated arc.
-    const lift = power || gnd ? 0.18 + (idx % 3) * 0.05 : 0.52 + (idx % 4) * 0.09;
-    const sideBend = power || gnd ? ((idx % 2 === 0 ? 1 : -1) * 0.14) : ((idx % 3) - 1) * 0.22;
+    const lift = power || gnd ? 0.18 + (idx % 3) * 0.05 : 0.5 + (idx % 4) * 0.08;
+    const sideBend = power || gnd ? (idx % 2 === 0 ? 1 : -1) * 0.14 : ((idx % 3) - 1) * 0.22;
 
     const mid = new THREE.Vector3(
       (pStart.x + pEnd.x) * 0.5 + sideBend,
@@ -919,7 +431,6 @@ export function buildCirczyInternals3D({
     const curve = new THREE.CatmullRomCurve3([pStart, mid, pEnd]);
     const tubeGeo = new THREE.TubeGeometry(curve, 20, 0.042, 8, false);
 
-    // Circzy wire color conventions: red = power, black = GND, else wire color
     const wireColor = power
       ? '#d92b2b'
       : gnd
@@ -927,14 +438,9 @@ export function buildCirczyInternals3D({
         : w.color && w.color.startsWith('#')
           ? w.color
           : '#f07f13';
-    const tubeMat = new THREE.MeshStandardMaterial({
-      color: wireColor,
-      roughness: 0.38,
-      metalness: 0.05,
-    });
+    const tubeMat = new THREE.MeshStandardMaterial({ color: wireColor, roughness: 0.38, metalness: 0.05 });
     const tube = new THREE.Mesh(tubeGeo, tubeMat);
 
-    // Black Dupont plastic connector boots, oriented along the wire tangent
     const bootA = new THREE.Mesh(dupontGeo, blackPlasticMat);
     bootA.position.copy(pStart);
     bootA.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), curve.getTangentAt(0).normalize());
@@ -948,6 +454,104 @@ export function buildCirczyInternals3D({
 
   return {
     cinematicParts,
-    boardCenter: new THREE.Vector3(pcbOffsetX, pcbOffsetY, pcbZ),
+    boardCenter: new THREE.Vector3(pcbX, pcbY, pcbZ),
   };
+}
+
+/* ------------------------------------------------------------------ */
+/* Cinematic copy (grounded in the user's actual diagram)             */
+/* ------------------------------------------------------------------ */
+
+function kindSideColor(kind: string): string {
+  switch (kind) {
+    case 'mcu': return '#2b6b99';
+    case 'display': return '#025caf';
+    case 'button': return '#464646';
+    case 'buzzer': return '#1a1a1a';
+    case 'sensor': return '#0f766e';
+    case 'module': return '#1e3a8a';
+    case 'keypad': return '#1f2937';
+    default: return '#334155';
+  }
+}
+
+function kindColor(kind: string): string {
+  switch (kind) {
+    case 'mcu': return '#ff7315';
+    case 'display': return '#ffd166';
+    case 'button': return '#ff6b6b';
+    case 'buzzer': return '#ff6b6b';
+    case 'sensor': return '#4af584';
+    case 'module': return '#38e4ff';
+    case 'keypad': return '#ffd166';
+    case 'pot': return '#ffd166';
+    case 'led': return '#ff6b6b';
+    case 'actuator': return '#ffd166';
+    default: return '#38e4ff';
+  }
+}
+
+function cinematicLabel(p: { id: string; type: string; value?: string }, kind: string, t: string): string {
+  if (kind === 'mcu') return 'MCU Board';
+  if (kind === 'display') return t.includes('lcd') ? 'LCD 1602 Display' : 'SSD1306 OLED 128×64';
+  if (kind === 'button') return 'Push Button';
+  if (kind === 'buzzer') return 'Piezo Buzzer';
+  if (kind === 'sensor') return t === 'hc-sr04' ? 'HC-SR04 Ultrasonic' : 'DHT22 Temp/Humidity';
+  if (kind === 'keypad') return 'Membrane Keypad';
+  if (kind === 'module') return t === 'ds1307' ? 'DS1307 RTC' : 'MPU-6050 IMU';
+  if (kind === 'pot') return 'Potentiometer';
+  if (kind === 'actuator') return 'Servo Motor';
+  if (kind === 'led') return 'LED';
+  return p.type;
+}
+
+function cinematicDesc(
+  p: { id: string; type: string },
+  kind: string,
+  t: string,
+  hw: DetectedHardware,
+): string {
+  switch (kind) {
+    case 'display':
+      return 'The primary user interface — the firmware renders live telemetry and menus onto this display over I2C.';
+    case 'button':
+      return 'Momentary tactile switch pulling a digital input LOW when pressed (INPUT_PULLUP in the sketch).';
+    case 'buzzer':
+      return 'Audible feedback transducer driven by tone() PWM — beeps for alerts, confirmations and melodies.';
+    case 'sensor':
+      return t === 'hc-sr04'
+        ? 'Time-of-flight distance sensor: TRIG emits a 40 kHz pulse train, ECHO returns the round-trip time.'
+        : 'Digital temperature and humidity sensor with a single-wire protocol, polled by the firmware for climate readings.';
+    case 'keypad':
+      return 'Rows × columns matrix scanned by the firmware to detect key presses with a minimal number of GPIO pins.';
+    case 'module':
+      return t === 'ds1307'
+        ? 'Real-time clock backed by a CR2032 coin cell, keeping accurate time over I2C even when main power is off.'
+        : '6-axis inertial measurement unit: 3-axis accelerometer + 3-axis gyroscope over I2C for motion tracking.';
+    case 'pot':
+      return 'Analog input dial: the wiper voltage is read by the ADC and mapped to firmware parameters.';
+    case 'actuator':
+      return 'Closed-loop positional actuator: the firmware sends PWM width in microseconds to rotate the shaft 0–180°.';
+    case 'led':
+      return 'Indicator light driven directly by MCU GPIO through a current-limiting resistor, showing firmware state at a glance.';
+    default:
+      return 'Component wired into the build.';
+  }
+}
+
+/** Real wiring fact for this part, read from the user's diagram. */
+function pinFact(p: { id: string }, hw: DetectedHardware): string | null {
+  const wires = hw.diagram.wires.filter(
+    (w) => w.from.partId === p.id || w.to.partId === p.id,
+  );
+  if (wires.length === 0) return null;
+  const facts = wires.slice(0, 3).map((w) => {
+    const mine = w.from.partId === p.id ? w.from.pin : w.to.pin;
+    const other = w.from.partId === p.id ? w.to : w.from;
+    const otherType = hw.diagram.parts.find((pp) => pp.id === other.partId)?.type ?? '';
+    const otherIsMcu = /arduino|esp|nodemcu|pico|bluepill|d1/i.test(otherType);
+    const dest = otherIsMcu ? `MCU ${other.pin.toUpperCase()}` : other.pin.toUpperCase();
+    return `${mine.toUpperCase()} → ${dest}`;
+  });
+  return `Wired: ${facts.join(' · ')}`;
 }

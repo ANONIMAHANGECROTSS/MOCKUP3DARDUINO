@@ -594,7 +594,7 @@ export const Enclosure3DViewport: React.FC<Enclosure3DViewportProps> = ({
       isSoftwareGl,
     });
 
-    // === 2. CIRCZY-ACCURATE 3D INTERNALS (MCU PCB, BREADBOARD, MODULES, DUPONT WIRES) ===
+    // === 2. CIRCZY-ACCURATE 3D INTERNALS (pure Wokwi art textures) ===
     const pcbZ = -D * 0.5 + 0.34;
     const internalsResult = buildCirczyInternals3D({
       hardware,
@@ -606,6 +606,9 @@ export const Enclosure3DViewport: React.FC<Enclosure3DViewportProps> = ({
       disposables,
       metalMat,
       bezelMat,
+      onArtReady: () => {
+        needsRender = true;
+      },
     });
 
     // === 2b. CINEMATIC TOUR INFRASTRUCTURE ===
@@ -656,12 +659,14 @@ export const Enclosure3DViewport: React.FC<Enclosure3DViewportProps> = ({
     const applyCinematicFrame = (
       state: ReturnType<CinematicDirector['update']>,
     ) => {
-      // Lid follows the director (exploded opening)
+      // Lid follows the director (exploded opening). The lid travels FAR up
+      // and slightly back so it leaves the frame instead of hovering over
+      // the internals; single eased path = smooth, no blinking.
       const lidT = state.lidRatio;
-      currentLidZ = lidT * 4.4;
+      currentLidZ = lidT * 10.5;
       const r = lidT;
-      topLidGroup.position.set(0, r * 3.1, currentLidZ);
-      topLidGroup.rotation.x = -r * 0.22;
+      topLidGroup.position.set(0, r * 7.4, currentLidZ);
+      topLidGroup.rotation.x = -r * 0.5;
       // Fade shell so internals are visible during the tour
       shellMat.transparent = lidT > 0.01;
       shellMat.opacity = lidT > 0.01 ? 0.4 : 1;
@@ -1446,47 +1451,52 @@ export const Enclosure3DViewport: React.FC<Enclosure3DViewportProps> = ({
         needsRender = true;
       }
 
-      const targetLidRatio = st.explodeRatio;
-      const targetLidZ = targetLidRatio * 4.4;
-      if (Math.abs(currentLidZ - targetLidZ) > 0.002) {
-        currentLidZ = THREE.MathUtils.damp(currentLidZ, targetLidZ, 10, dt);
-        const r = currentLidZ / 4.4;
-        topLidGroup.position.set(0, r * 3.1, currentLidZ);
-        topLidGroup.rotation.x = -r * 0.22;
-        needsRender = true;
-      } else if (currentLidZ !== targetLidZ) {
-        currentLidZ = targetLidZ;
-        const r = currentLidZ / 4.4;
-        topLidGroup.position.set(0, r * 3.1, currentLidZ);
-        topLidGroup.rotation.x = -r * 0.22;
-        needsRender = true;
-      }
+      // While the cinematic director is running it owns the lid, the shell
+      // opacity and the camera — the explode/opacity dampers below would fight
+      // it every frame (that was the blinking lid). Skip them entirely.
+      if (!director.isRunning) {
+        const targetLidRatio = st.explodeRatio;
+        const targetLidZ = targetLidRatio * 4.4;
+        if (Math.abs(currentLidZ - targetLidZ) > 0.002) {
+          currentLidZ = THREE.MathUtils.damp(currentLidZ, targetLidZ, 10, dt);
+          const r = currentLidZ / 4.4;
+          topLidGroup.position.set(0, r * 3.1, currentLidZ);
+          topLidGroup.rotation.x = -r * 0.22;
+          needsRender = true;
+        } else if (currentLidZ !== targetLidZ) {
+          currentLidZ = targetLidZ;
+          const r = currentLidZ / 4.4;
+          topLidGroup.position.set(0, r * 3.1, currentLidZ);
+          topLidGroup.rotation.x = -r * 0.22;
+          needsRender = true;
+        }
 
-      const targetOpacity =
-        st.xrayMode
-          ? 0.22
-          : st.explodeRatio > 0.35
-            ? 0.55
-            : profile.isTranslucent
-              ? profile.opacity
-              : 1;
-      const wantTransparent = targetOpacity < 0.99;
-      if (shellMat.transparent !== wantTransparent) {
-        shellMat.transparent = wantTransparent;
-        shellMat.depthWrite = !wantTransparent;
-        shellMat.needsUpdate = true;
-        secondaryMat.transparent = wantTransparent || profile.isTranslucent;
-        secondaryMat.opacity = wantTransparent ? Math.max(0.32, targetOpacity + 0.12) : 1;
-        secondaryMat.depthWrite = !(wantTransparent || profile.isTranslucent);
-        secondaryMat.needsUpdate = true;
-        needsRender = true;
-      }
-      if (Math.abs(shellMat.opacity - targetOpacity) > 0.002) {
-        shellMat.opacity = THREE.MathUtils.damp(shellMat.opacity, targetOpacity, 12, dt);
-        needsRender = true;
-      } else if (shellMat.opacity !== targetOpacity) {
-        shellMat.opacity = targetOpacity;
-        needsRender = true;
+        const targetOpacity =
+          st.xrayMode
+            ? 0.22
+            : st.explodeRatio > 0.35
+              ? 0.55
+              : profile.isTranslucent
+                ? profile.opacity
+                : 1;
+        const wantTransparent = targetOpacity < 0.99;
+        if (shellMat.transparent !== wantTransparent) {
+          shellMat.transparent = wantTransparent;
+          shellMat.depthWrite = !wantTransparent;
+          shellMat.needsUpdate = true;
+          secondaryMat.transparent = wantTransparent || profile.isTranslucent;
+          secondaryMat.opacity = wantTransparent ? Math.max(0.32, targetOpacity + 0.12) : 1;
+          secondaryMat.depthWrite = !(wantTransparent || profile.isTranslucent);
+          secondaryMat.needsUpdate = true;
+          needsRender = true;
+        }
+        if (Math.abs(shellMat.opacity - targetOpacity) > 0.002) {
+          shellMat.opacity = THREE.MathUtils.damp(shellMat.opacity, targetOpacity, 12, dt);
+          needsRender = true;
+        } else if (shellMat.opacity !== targetOpacity) {
+          shellMat.opacity = targetOpacity;
+          needsRender = true;
+        }
       }
 
       pwrLedMat.emissiveIntensity = st.powered ? 1.5 : 0.05;

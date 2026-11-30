@@ -81,6 +81,14 @@ export interface BuildCinematicShotsParams {
 /**
  * Every shot gets its own camera path. All positions are derived from the
  * enclosure bounds so the tour works for any casing size / part layout.
+ *
+ * Storyboard (user-driven):
+ *   1. intro   — quick establishing angle on the CLOSED case
+ *   2. reveal  — THE signature shot: the top lid lifts far up and away,
+ *                smooth single ease, camera pushes in as it opens
+ *   3. parts   — one close-up orbit per functional part (wiring-aware
+ *                captions read from the user's own diagram)
+ *   4. finale  — lid returns, pull-back reveal of the assembled build
  */
 export function buildCinematicShots({
   parts,
@@ -92,15 +100,15 @@ export function buildCinematicShots({
   const C = enclosureCenter.clone();
   const shots: Shot[] = [];
 
-  // ---- Shot 1: low-left hero arc while the case is still closed ----
+  // ---- Shot 1: short establishing angle (case closed) ----
   shots.push({
     label: 'hero',
-    duration: 3.6,
+    duration: 2.0,
     apply: (u, out) => {
       const e = easeInOutCubic(u);
-      const az = THREE.MathUtils.lerp(-2.35, -1.25, e);
-      const el = THREE.MathUtils.lerp(0.34, 0.62, e);
-      const dist = R * THREE.MathUtils.lerp(2.5, 1.85, easeInOutCubic(u));
+      const az = THREE.MathUtils.lerp(-2.0, -1.55, e);
+      const el = THREE.MathUtils.lerp(0.38, 0.5, e);
+      const dist = R * THREE.MathUtils.lerp(2.6, 2.15, e);
       out.cameraPos.set(
         C.x + Math.cos(az) * Math.cos(el) * dist,
         C.y + Math.sin(el) * dist,
@@ -111,23 +119,25 @@ export function buildCinematicShots({
       out.caption = {
         title: boardName,
         description:
-          'Custom-built enclosure. The cinematic tour opens the case and explains every functional component inside.',
+          'Custom-built enclosure. Watch the top shell come off to reveal every functional component inside.',
         color: '#ff7315',
         reveal: Math.min(1, u * 2.2),
       };
     },
   });
 
-  // ---- Shot 2: lid lifts off (casing opens like a product film) ----
+  // ---- Shot 2: THE OPEN — lid lifts far up & away, smooth single ease ----
   shots.push({
     label: 'open',
-    duration: 3.0,
+    duration: 4.2,
     apply: (u, out) => {
-      const e = easeInOutCubic(u);
+      const e = easeInOutCubic(u); // one continuous ease: no blink, no snap
       out.lidRatio = e;
-      const az = -1.05;
-      const el = THREE.MathUtils.lerp(0.62, 0.86, e);
-      const dist = R * THREE.MathUtils.lerp(1.85, 2.1, e);
+      // camera rises WITH the lid while pulling back slightly, keeping the
+      // internals framed as they become visible
+      const az = THREE.MathUtils.lerp(-1.55, -1.0, e);
+      const el = THREE.MathUtils.lerp(0.5, 0.98, e);
+      const dist = R * THREE.MathUtils.lerp(2.15, 2.35, e);
       out.cameraPos.set(
         C.x + Math.cos(az) * Math.cos(el) * dist,
         C.y + Math.sin(el) * dist,
@@ -137,7 +147,7 @@ export function buildCinematicShots({
       out.caption = {
         title: 'Opening the enclosure',
         description:
-          'The top shell slides away to reveal the board, modules and wiring inside — exactly as they are routed in the diagram.',
+          'The top shell lifts away, revealing the board, modules and wiring — exactly as routed in the diagram.',
         color: '#38e4ff',
         reveal: Math.min(1, u * 2.4),
       };
